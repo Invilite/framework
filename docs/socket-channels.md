@@ -187,7 +187,7 @@ In a layout: `{{{socketClient '/ws'}}}`, a Handlebars helper registered by `WebS
 - `send(channel, type, data)` returns a `Promise` with the `ack` data; without a reply it rejects after 10 s (the connection timer, so 10 s is the effective limit), and a 15 s fallback timer in the page facade settles requests a lost transport never answered,
 - `onStatus(listener)` returns an unsubscribe function; the connection state is `idle`, `connecting`, `open` or `offline`.
 
-One connection for all tabs through a `SharedWorker` (a separate worker per endpoint), without it a connection per tab; reconnecting uses a random backoff capped at 30 s, and the connection pings every 25 s.
+One connection for all tabs through a `SharedWorker` (a separate worker per endpoint), without it a connection per tab; reconnecting uses a random backoff capped at 30 s, and the connection pings every 25 s. After a connection that closed before `hello` (for example an upgrade refused with 401 because the access token expired) the client requests `<path>/session` before the next retry: an upgrade cannot set cookies, the HTTP request can, so the application refreshes the session there.
 
 ## 10. Tests
 

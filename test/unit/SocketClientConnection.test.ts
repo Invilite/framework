@@ -99,7 +99,7 @@ describe("socket client connection script", () => {
         expect(events).toContainEqual(['event', 'order:12', 'watchers', {count: 3}]);
     });
 
-    it("reconnects after a drop with growing delays and subscribes again", () => {
+    it("reconnects after a drop with growing delays and subscribes again", async () => {
         const connection: Connection = open();
         connection.expectUser(null);
         connection.subscribe('order:12');
@@ -112,10 +112,14 @@ describe("socket client connection script", () => {
         jest.advanceTimersByTime(1);
         expect(FakeWebSocket.instances).toHaveLength(2);
 
+        session.mockResolvedValue({user: null});
         FakeWebSocket.last().drop();
         jest.advanceTimersByTime(1999);
-        expect(FakeWebSocket.instances).toHaveLength(2);
+        expect(session).not.toHaveBeenCalled();
         jest.advanceTimersByTime(1);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(session).toHaveBeenCalledTimes(1);
         expect(FakeWebSocket.instances).toHaveLength(3);
 
         FakeWebSocket.last().server({op: 'hello', v: 1, user: null});
@@ -300,6 +304,105 @@ describe("socket client connection script", () => {
         FakeWebSocket.last().server({op: 'hello', v: 1, user: null});
         expect(connection.state()).toEqual('open');
         expect(events).toContainEqual(['identity', null]);
+    });
+
+    it("fetches the session before reconnecting after a connection that closed before hello", async () => {
+        session.mockResolvedValue({user: 42});
+        const connection: Connection = open();
+        connection.expectUser(42);
+        connection.subscribe('user');
+        FakeWebSocket.last().drop();
+
+        jest.advanceTimersByTime(1000);
+        expect(session).toHaveBeenCalledWith('/socket/session');
+        expect(FakeWebSocket.instances).toHaveLength(1);
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(FakeWebSocket.instances).toHaveLength(2);
+        FakeWebSocket.last().server({op: 'hello', v: 1, user: 42});
+        expect(connection.state()).toEqual('open');
+        expect(FakeWebSocket.last().sent).toEqual([{op: 'sub', ch: 'user'}]);
+    });
+
+    it("reconnects without a session request after a connection that had said hello", () => {
+        const connection: Connection = open();
+        connection.expectUser(42);
+        connection.subscribe('user');
+        FakeWebSocket.last().server({op: 'hello', v: 1, user: 42});
+        FakeWebSocket.last().drop();
+
+        jest.advanceTimersByTime(1000);
+        expect(session).not.toHaveBeenCalled();
+        expect(FakeWebSocket.instances).toHaveLength(2);
+    });
+
+    it("reconnects even when the session request fails", async () => {
+        session.mockRejectedValue(new Error('offline'));
+        const connection: Connection = open();
+        connection.expectUser(42);
+        connection.subscribe('user');
+        FakeWebSocket.last().drop();
+
+        jest.advanceTimersByTime(1000);
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(session).toHaveBeenCalledTimes(1);
+        expect(FakeWebSocket.instances).toHaveLength(2);
+    });
+
+    it("reconnects when the session request after a refused connection never answers", async () => {
+        session.mockReturnValue(new Promise<never>((): void => undefined));
+        const connection: Connection = open();
+        connection.expectUser(42);
+        connection.subscribe('user');
+        FakeWebSocket.last().drop();
+
+        jest.advanceTimersByTime(1000);
+        await Promise.resolve();
+        expect(FakeWebSocket.instances).toHaveLength(1);
+        jest.advanceTimersByTime(10_000);
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(FakeWebSocket.instances).toHaveLength(2);
+    });
+
+    it("retries the connection when the identity check never answers", async () => {
+        session.mockReturnValue(new Promise<never>((): void => undefined));
+        const connection: Connection = open();
+        connection.expectUser(42);
+        connection.subscribe('user');
+        FakeWebSocket.last().server({op: 'hello', v: 1, user: null});
+        expect(session).toHaveBeenCalledTimes(1);
+
+        jest.advanceTimersByTime(10_000);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(connection.state()).toEqual('offline');
+        jest.advanceTimersByTime(1000);
+
+        expect(FakeWebSocket.instances).toHaveLength(2);
+    });
+
+    it("asks for the session again before each retry while connections keep closing before hello", async () => {
+        session.mockResolvedValue({user: 42});
+        const connection: Connection = open();
+        connection.expectUser(42);
+        connection.subscribe('user');
+        FakeWebSocket.last().drop();
+        jest.advanceTimersByTime(1000);
+        await Promise.resolve();
+        await Promise.resolve();
+
+        FakeWebSocket.last().drop();
+        jest.advanceTimersByTime(2000);
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(session).toHaveBeenCalledTimes(2);
+        expect(FakeWebSocket.instances).toHaveLength(3);
     });
 
     it("reconnects when the server closes for a restart", () => {

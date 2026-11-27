@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). During 0.x a new feature or a breaking change bumps the minor version, a fix bumps the patch.
 
+## [0.3.1] - 2026-11-27
+
+### Fixed
+
+- The browser socket client recovers after the access token expired: a connection closed before `hello` (an upgrade refused with 401) is followed by `GET <path>/session` before the next retry, so the application can refresh the session cookies over HTTP. Before, the client retried forever with the expired cookies. A connection that had said `hello` reconnects as before, and a failed session request does not stop the retry.
+- A session request of the browser socket client that never answers (also the identity check after a `hello` as someone else) gives up after 10 s and the client retries the connection; before, a stalled `<path>/session` left it offline until a network or visibility change.
+
 ## [0.3.0] - 2026-11-26
 
 ### Added

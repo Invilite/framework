@@ -23,6 +23,7 @@
         var user;
         var expectedUser;
         var identityChecked = false;
+        var closedBeforeHello = false;
         var wanted = {};
         var attempts = 0;
         var retryTimer = null;
@@ -118,8 +119,36 @@
             attempts += 1;
             retryTimer = timers.setTimeout(function () {
                 retryTimer = null;
-                connect();
+                if (closedBeforeHello) {
+                    refreshSessionThenConnect();
+                } else {
+                    connect();
+                }
             }, delay);
+        }
+
+        function requestSession() {
+            return new Promise(function (resolve, reject) {
+                var timer = timers.setTimeout(function () {
+                    reject(new Error('timeout'));
+                }, REQUEST_TIMEOUT);
+                Promise.resolve(fetchSession(options.sessionUrl)).then(function (body) {
+                    timers.clearTimeout(timer);
+                    resolve(body);
+                }, function (error) {
+                    timers.clearTimeout(timer);
+                    reject(error);
+                });
+            });
+        }
+
+        function refreshSessionThenConnect() {
+            requestSession().then(function (body) {
+                expectedUser = body && typeof body.user === 'number' ? body.user : null;
+                connect();
+            }, function () {
+                connect();
+            });
         }
 
         function abandon() {
@@ -137,6 +166,7 @@
         }
 
         function lost(code) {
+            closedBeforeHello = !ready;
             socket = null;
             ready = false;
             pingTimer = clearTimer(pingTimer);
@@ -199,6 +229,7 @@
                 }
             }
             identityChecked = false;
+            closedBeforeHello = false;
             if (user !== connectedAs) {
                 user = connectedAs;
                 emit('identity', user);
@@ -226,7 +257,7 @@
             } catch (error) {
             }
             setState('connecting');
-            fetchSession(options.sessionUrl).then(function (body) {
+            requestSession().then(function (body) {
                 expectedUser = body && typeof body.user === 'number' ? body.user : null;
                 connect();
             }, function () {
