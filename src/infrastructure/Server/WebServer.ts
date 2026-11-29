@@ -3,7 +3,7 @@ import fs, {ReadStream} from "fs";
 import http, {createServer} from "http";
 import compression from "compression";
 import cookieParser from "cookie-parser";
-import express, {Express} from "express";
+import express, {Express, RequestHandler} from "express";
 import {engine} from 'express-handlebars';
 import Handlebars from "handlebars";
 import {Class} from "../../utils/Class";
@@ -112,6 +112,11 @@ export default class WebServer {
             session: options.session,
             bearerZones: this.bearerZones,
         }));
+
+        const authenticatedMiddlewares: RequestHandler[] = options.authenticatedMiddlewares ?? [];
+        for (const middleware of authenticatedMiddlewares) {
+            this.express.use(middleware);
+        }
 
         if (options.template) {
             const helpers: any = {};

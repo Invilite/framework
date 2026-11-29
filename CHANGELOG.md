@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `WebServerOptions.authenticatedMiddlewares`: Express middlewares registered in array order immediately after `AuthorizationMiddleware`, before body parsers and controllers, so each one sees `request.auth` set from the access token. `next(error)` from one reaches the terminal error handler and answers 500.
 - Session channels: `SessionChannelConfig`, `DEFAULT_WEB_CHANNEL`, `SessionConfig` (`{channel, cookies}`) and `DEFAULT_SESSION_CONFIG` in `services/Session/SessionTypes`; a refresh token is accepted only by the channel that issued it, with its own audience and lifetimes.
 - `SessionIssuer` (`services/Session/SessionIssuer`): `start`, `refresh`, `end` and `endAll` shared by every channel, with `IssuedSession`, `RefreshOutcome` and optional rotation of the refresh token (`refreshRotateAfterSeconds`); the browser `SessionService` runs on it.
 - Every access token carries `sid`, the numeric id of its refresh token row.

@@ -1,5 +1,5 @@
 import compression from "compression";
-import {Request, Response} from "express";
+import {Request, RequestHandler, Response} from "express";
 import {ServeStaticOptions} from "serve-static";
 import {SessionService} from "../../services/Session/SessionService";
 import {BearerZone} from "./http/BearerZone";
@@ -72,6 +72,7 @@ export interface WebServerOptions {
         helpers?: Record<string, (...args: any[]) => any>;
     };
     middlewares?: any[];
+    authenticatedMiddlewares?: RequestHandler[];
     /** Session lifecycle; with it AuthorizationMiddleware refreshes an expired or missing access token in the same request. */
     session?: SessionService;
     audience?: string[];

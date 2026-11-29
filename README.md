@@ -212,6 +212,7 @@ TranslationService.register({invalid_type: "Invalid value type.", too_small: "Va
 ## Options worth knowing
 
 - `WebServerOptions.internalErrorMessage`: plain-text message for a 500 response when no handler or template answers. Default (`WebServer.DEFAULT_INTERNAL_ERROR_MESSAGE`): `Internal server error. Please try again later.`
+- `WebServerOptions.authenticatedMiddlewares`: Express middlewares registered in array order right after `AuthorizationMiddleware`, before body parsers and controllers, so they can read `request.auth`. `next(error)` from one answers 500.
 - `TaskService` option `processNamePrefix`: the process name of a task worker. Without it: `task cleanup`. With `"example"`: `example: task cleanup`.
 
 ## Module overview
