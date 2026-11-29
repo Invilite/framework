@@ -415,4 +415,79 @@ describe("socket client connection script", () => {
         jest.advanceTimersByTime(1000);
         expect(FakeWebSocket.instances).toHaveLength(2);
     });
+
+    it("stops in idle after 4401 when the session has no user", async () => {
+        session.mockResolvedValue({user: null});
+        const connection: Connection = open();
+        connection.expectUser(42);
+        connection.subscribe('user');
+        FakeWebSocket.last().drop(4401);
+        jest.advanceTimersByTime(1000);
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(session).toHaveBeenCalledWith('/socket/session');
+        expect(FakeWebSocket.instances).toHaveLength(1);
+        expect(jest.getTimerCount()).toEqual(0);
+        expect(connection.state()).toEqual('idle');
+
+        jest.advanceTimersByTime(30_000);
+        expect(FakeWebSocket.instances).toHaveLength(1);
+    });
+
+    it("stops after a 4401 on an open socket when the rejected upgrade that follows closes with 1006", async () => {
+        session.mockResolvedValue({user: null});
+        const connection: Connection = open();
+        connection.subscribe('user');
+        FakeWebSocket.last().server({op: 'hello', v: 1, user: 42});
+        FakeWebSocket.last().drop(4401);
+        jest.advanceTimersByTime(1000);
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(session).toHaveBeenCalledWith('/socket/session');
+        expect(FakeWebSocket.instances).toHaveLength(1);
+        expect(connection.state()).toEqual('idle');
+        expect(jest.getTimerCount()).toEqual(0);
+    });
+
+    it("keeps asking for the session after a 4401 until a hello arrives", async () => {
+        session.mockResolvedValue({user: 42});
+        const connection: Connection = open();
+        connection.subscribe('user');
+        FakeWebSocket.last().server({op: 'hello', v: 1, user: 42});
+        FakeWebSocket.last().drop(4401);
+        jest.advanceTimersByTime(1000);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(FakeWebSocket.instances).toHaveLength(2);
+
+        session.mockResolvedValue({user: null});
+        FakeWebSocket.last().drop(1006);
+        jest.advanceTimersByTime(2000);
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(connection.state()).toEqual('idle');
+        expect(jest.getTimerCount()).toEqual(0);
+        jest.advanceTimersByTime(30_000);
+        expect(FakeWebSocket.instances).toHaveLength(2);
+    });
+
+    it("reconnects after 4401 when the session has a user", async () => {
+        session.mockResolvedValue({user: 42});
+        const connection: Connection = open();
+        connection.expectUser(42);
+        connection.subscribe('user');
+        FakeWebSocket.last().drop(4401);
+        jest.advanceTimersByTime(1000);
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(session).toHaveBeenCalledWith('/socket/session');
+        expect(FakeWebSocket.instances).toHaveLength(2);
+        FakeWebSocket.last().server({op: 'hello', v: 1, user: 42});
+        expect(connection.state()).toEqual('open');
+        expect(FakeWebSocket.last().sent).toEqual([{op: 'sub', ch: 'user'}]);
+    });
 });

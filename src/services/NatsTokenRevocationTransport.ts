@@ -1,37 +1,66 @@
 import {Codec, Events, JSONCodec, Msg, NatsConnection, Status, Sub} from "nats";
 import {NatsError} from "nats/lib/nats-base-client/core";
-import {TokenRevocationTransport} from "./TokenBlacklistService";
+import {AccountRevocationHandler, SessionRevocationHandler, TokenRevocationTransport} from "./TokenBlacklistService";
 
-/** Broadcast subject - every instance must receive revocations, so NO queue group. */
 export const TOKEN_REVOCATION_SUBJECT: string = 'token.revocation';
 
 export const REVOCATION_CONFIRM_TIMEOUT_MS: number = 5_000;
 
-const revocationCodec: Codec<{ userIds: number[]; revokedAt: string }> = JSONCodec();
+interface RevocationMessage {
+    userIds?: unknown;
+    revokedAt?: unknown;
+    expiresAt?: unknown;
+    sessionIds?: unknown;
+}
 
-/**
- * NATS implementation of the TokenBlacklistService transport port.
- * Publishes and subscribes to `token.revocation` as a broadcast (no queue
- * group) so every application instance keeps its local blacklist in sync.
- */
+const revocationCodec: Codec<RevocationMessage> = JSONCodec();
+
 export default class NatsTokenRevocationTransport implements TokenRevocationTransport {
     private subscription: Sub<Msg> | null = null;
     private reconnectsStopped: boolean = false;
+    private readonly accountHandlers: AccountRevocationHandler[] = [];
+    private readonly sessionHandlers: SessionRevocationHandler[] = [];
 
     public constructor(private readonly nats: NatsConnection) {
     }
 
-    public async publishRevocation(userIds: number[], revokedAt: Date): Promise<void> {
+    public async publishAccountRevocation(userIds: number[], revokedAt: Date, expiresAt: Date, sessionIds: number[]): Promise<void> {
         this.nats.publish(TOKEN_REVOCATION_SUBJECT, revocationCodec.encode({
             userIds,
             revokedAt: revokedAt.toISOString(),
+            expiresAt: expiresAt.toISOString(),
+            sessionIds,
         }));
         await this.confirmDelivery();
+    }
+
+    public async publishSessionRevocation(sessionIds: number[], expiresAt: Date): Promise<void> {
+        this.nats.publish(TOKEN_REVOCATION_SUBJECT, revocationCodec.encode({
+            sessionIds,
+            expiresAt: expiresAt.toISOString(),
+        }));
+        await this.confirmDelivery();
+    }
+
+    public async subscribeToRevocations(handler: AccountRevocationHandler): Promise<void> {
+        this.accountHandlers.push(handler);
+        this.ensureSubscription();
+    }
+
+    public async subscribeToSessionRevocations(handler: SessionRevocationHandler): Promise<void> {
+        this.sessionHandlers.push(handler);
+        this.ensureSubscription();
     }
 
     public subscribeToReconnects(handler: () => void | Promise<void>): void {
         this.reconnectsStopped = false;
         void this.watchReconnects(handler).catch((): void => undefined);
+    }
+
+    public stop(): void {
+        this.subscription?.unsubscribe();
+        this.subscription = null;
+        this.reconnectsStopped = true;
     }
 
     private async watchReconnects(handler: () => void | Promise<void>): Promise<void> {
@@ -45,31 +74,58 @@ export default class NatsTokenRevocationTransport implements TokenRevocationTran
         }
     }
 
-    public async subscribeToRevocations(handler: (userIds: number[], revokedAt: Date) => void | Promise<void>): Promise<void> {
+    private ensureSubscription(): void {
+        if (this.subscription !== null) {
+            return;
+        }
+
         this.subscription = this.nats.subscribe(TOKEN_REVOCATION_SUBJECT, {
             callback: (error: NatsError | null, message: Msg): void => {
                 if (error) {
                     return;
                 }
 
+                let event: unknown;
                 try {
-                    const event: { userIds: number[]; revokedAt: string } = revocationCodec.decode(message.data);
-                    const revokedAt: Date = new Date(event.revokedAt);
-                    // Strict typing: string ids from a malformed payload would enter the
-                    // Map as string keys and silently miss isRevoked(number) lookups.
-                    const userIds: number[] = Array.isArray(event.userIds)
-                        ? event.userIds.filter((id: unknown): boolean => typeof id === 'number')
-                        : [];
-                    if (userIds.length === 0 || isNaN(revokedAt.getTime())) {
-                        return;
-                    }
-
-                    void handler(userIds, revokedAt);
+                    event = revocationCodec.decode(message.data);
                 } catch {
-                    // Malformed payload - ignore, the blacklist is fail-open by design.
+                    return;
+                }
+                if (typeof event === 'object' && event !== null) {
+                    this.dispatch(event as RevocationMessage);
                 }
             },
         });
+    }
+
+    private dispatch(event: RevocationMessage): void {
+        const expiresAt: Date | null = NatsTokenRevocationTransport.dateOf(event.expiresAt);
+
+        const userIds: number[] = NatsTokenRevocationTransport.numbersOf(event.userIds);
+        const revokedAt: Date | null = NatsTokenRevocationTransport.dateOf(event.revokedAt);
+        if (userIds.length > 0 && revokedAt !== null) {
+            for (const handler of this.accountHandlers) {
+                NatsTokenRevocationTransport.invoke((): void | Promise<void> => handler(userIds, revokedAt, expiresAt));
+            }
+        }
+
+        const sessionIds: number[] = NatsTokenRevocationTransport.numbersOf(event.sessionIds);
+        if (sessionIds.length > 0) {
+            for (const handler of this.sessionHandlers) {
+                NatsTokenRevocationTransport.invoke((): void | Promise<void> => handler(sessionIds, expiresAt));
+            }
+        }
+    }
+
+    private static invoke(call: () => void | Promise<void>): void {
+        try {
+            const result: void | Promise<void> = call();
+            if (result instanceof Promise) {
+                result.catch((): void => undefined);
+            }
+        } catch {
+            return;
+        }
     }
 
     private async confirmDelivery(): Promise<void> {
@@ -84,9 +140,15 @@ export default class NatsTokenRevocationTransport implements TokenRevocationTran
         }
     }
 
-    public stop(): void {
-        this.subscription?.unsubscribe();
-        this.subscription = null;
-        this.reconnectsStopped = true;
+    private static numbersOf(value: unknown): number[] {
+        return Array.isArray(value) ? value.filter((id: unknown): id is number => typeof id === 'number') : [];
+    }
+
+    private static dateOf(value: unknown): Date | null {
+        if (typeof value !== 'string') {
+            return null;
+        }
+        const date: Date = new Date(value);
+        return isNaN(date.getTime()) ? null : date;
     }
 }

@@ -4,7 +4,7 @@ import TranslationService from "../../services/TranslationService";
 
 export type ApiErrorResponse = {
     type?: string,
-    errorCode?: number,
+    errorCode?: string,
     message: string,
     details: string | null,
     traceId?: string,
@@ -68,7 +68,7 @@ export default class ApiResponse extends JsonResponse {
     }
 
     public hasErrors(): boolean {
-        return (this.data.errors.length > 0 || this.data.fields.size() > 0);
+        return (this.data.errors.length > 0 || this.data.fields.size > 0);
     }
 
     public setRedirect(url: string | false): this {

@@ -6,7 +6,12 @@ import {UnauthorizedError} from "../../errors/ApplicationError/HttpError";
 import {ExpressMiddleware, RunMiddlewares} from "./MiddlewareAdapter";
 import {Logger} from "@invilite/logger";
 import {AuthService} from "../../services/AuthService";
-import TokenBlacklistService from "../../services/TokenBlacklistService";
+import TokenBlacklistService, {TokenClaims} from "../../services/TokenBlacklistService";
+import {ExtendedRequest} from "../../models/ExtendedRequest";
+import {DEFAULT_WEB_CHANNEL} from "../../services/Session/SessionTypes";
+import {BearerZone} from "./http/BearerZone";
+import {TOKEN_ACCOUNT_REVOKED_EVENT, TokenAccountRevokedEvent} from "../../types/interfaces/TokenAccountRevokedEvent";
+import {TOKEN_SESSION_REVOKED_EVENT, TokenSessionRevokedEvent} from "../../types/interfaces/TokenSessionRevokedEvent";
 import {AuthorizationMiddleware} from "./http/middleware";
 import cookieParser from "cookie-parser";
 import {customAlphabet} from "nanoid";
@@ -21,6 +26,8 @@ export interface SocketServerOptions {
     /** Runs after the authentication middleware and before the upgrade, so a refused socket is never opened. */
     beforeUpgrade?: (request: http.IncomingMessage) => Promise<SocketUpgradeDecision>;
     clientAddress?: (request: http.IncomingMessage) => string | undefined;
+    audience?: string[];
+    bearerZones?: BearerZone[];
 }
 
 type UpgradeHandler = (request: http.IncomingMessage, socket: Duplex, upgradeHead: Buffer) => void;
@@ -77,16 +84,21 @@ function handlersOf(server: http.Server): Map<string, UpgradeHandler> {
 }
 
 export default class SocketServer extends WebSocket.WebSocketServer {
-    private readonly connections: Set<WebSocket> = new Set<WebSocket>();
+    public static readonly CLOSE_REVOKED: number = 4401;
+    public static readonly REVOKED_CLOSE_GRACE_MS: number = 1_000;
+
+    private readonly connections: Map<WebSocket, TokenClaims | null> = new Map<WebSocket, TokenClaims | null>();
     private readonly generateSocketId: () => string;
     private readonly middlewares: ((request: http.IncomingMessage, response: http.ServerResponse) => Promise<void>)[];
+    private readonly accountRevoked: (event: TokenAccountRevokedEvent) => void;
+    private readonly sessionRevoked: (event: TokenSessionRevokedEvent) => void;
 
     public constructor(
         protected readonly server: http.Server,
         path: string,
         private readonly logger: Logger,
         authService: AuthService,
-        tokenBlacklist?: TokenBlacklistService,
+        private readonly tokenBlacklist?: TokenBlacklistService,
         private readonly upgradeOptions: SocketServerOptions = {},
     ) {
         super({
@@ -99,7 +111,11 @@ export default class SocketServer extends WebSocket.WebSocketServer {
         this.generateSocketId = customAlphabet('QWERTYUIOPASDFGHJKLZXCVBNMqwertyuiopasdfghjklzxcvbnm1234567890', 16);
         this.middlewares = [
             cookieParser(Env.requireString('COOKIE_SECRET')),
-            AuthorizationMiddleware(authService, tokenBlacklist),
+            AuthorizationMiddleware(authService, {
+                audience: upgradeOptions.audience ?? DEFAULT_WEB_CHANNEL.audience,
+                tokenBlacklist,
+                bearerZones: upgradeOptions.bearerZones,
+            }),
         ].map(ExpressMiddleware);
 
         const handlers: Map<string, UpgradeHandler> = handlersOf(server);
@@ -112,12 +128,52 @@ export default class SocketServer extends WebSocket.WebSocketServer {
                 rejectHandshake(socket, 500);
             });
         });
+
+        this.accountRevoked = (event: TokenAccountRevokedEvent): void => {
+            this.closeRevoked((claims: TokenClaims): boolean => claims.userId === event.userId);
+        };
+        this.sessionRevoked = (event: TokenSessionRevokedEvent): void => {
+            const sessionIds: Set<number> = new Set<number>(event.sessionIds);
+            this.closeRevoked((claims: TokenClaims): boolean => claims.sessionId !== null && sessionIds.has(claims.sessionId));
+        };
+        if (tokenBlacklist) {
+            tokenBlacklist.eventBus.on(TOKEN_ACCOUNT_REVOKED_EVENT, this.accountRevoked);
+            tokenBlacklist.eventBus.on(TOKEN_SESSION_REVOKED_EVENT, this.sessionRevoked);
+        }
     }
 
     public closeAllConnections(): void {
-        for (const socket of this.connections) {
+        if (this.tokenBlacklist) {
+            this.tokenBlacklist.eventBus.off(TOKEN_ACCOUNT_REVOKED_EVENT, this.accountRevoked);
+            this.tokenBlacklist.eventBus.off(TOKEN_SESSION_REVOKED_EVENT, this.sessionRevoked);
+        }
+        for (const socket of this.connections.keys()) {
             socket.close(1000, 'Server shutdown');
         }
+    }
+
+    private closeRevoked(candidate: (claims: TokenClaims) => boolean): void {
+        for (const [socket, claims] of this.connections) {
+            try {
+                if (claims !== null && candidate(claims) && this.isRevoked(claims)) {
+                    this.closeRevokedSocket(socket);
+                }
+            } catch (error: unknown) {
+                this.logger.error(`Closing a revoked WebSocket failed: ${(error as {message?: string} | null)?.message || error}`);
+            }
+        }
+    }
+
+    private closeRevokedSocket(socket: WebSocket): void {
+        socket.close(SocketServer.CLOSE_REVOKED, 'Unauthorized');
+        socket.pause();
+        const terminateTimer: NodeJS.Timeout = setTimeout((): void => socket.terminate(), SocketServer.REVOKED_CLOSE_GRACE_MS);
+        terminateTimer.unref();
+        socket.once('close', (): void => clearTimeout(terminateTimer));
+    }
+
+    private isRevoked(claims: TokenClaims | null): boolean {
+        return claims !== null && this.tokenBlacklist !== undefined && this.tokenBlacklist.isRevoked(claims);
     }
 
     private async upgrade(request: http.IncomingMessage, socket: Duplex, upgradeHead: Buffer): Promise<void> {
@@ -176,7 +232,12 @@ export default class SocketServer extends WebSocket.WebSocketServer {
 
         (ws as ExtendedWebSocket).logger = requestLogs;
         (ws as ExtendedWebSocket).socketId = socketId;
-        this.connections.add(ws);
+        const claims: TokenClaims | null = TokenBlacklistService.claimsOf((request as ExtendedRequest).auth);
+        this.connections.set(ws, claims);
+        if (this.isRevoked(claims)) {
+            this.closeRevokedSocket(ws);
+            return;
+        }
 
         for (const listener of this.rawListeners('connection') as ConnectionListener[]) {
             try {
@@ -193,7 +254,7 @@ export default class SocketServer extends WebSocket.WebSocketServer {
     private failConnection(ws: WebSocket, error: unknown, requestLogs: Logger): void {
         requestLogs.error(error);
         if (error instanceof UnauthorizedError) {
-            ws.close(4401, 'Unauthorized');
+            ws.close(SocketServer.CLOSE_REVOKED, 'Unauthorized');
             return;
         }
         ws.close(1011, 'Internal error');

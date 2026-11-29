@@ -173,7 +173,9 @@ A mistake in the socket classes at start (no `socket` in the options, an invalid
 
 ## 7. Options and limits
 
-`WebServerOptions.socket = {publisher, presence?, limits?}`; `presence` is required when any channel sets `presence: true`. The default limits: frame 16 KiB (also the `maxPayload` of the socket), 32 channels per connection, a token bucket of 40 frames refilled at 10 per second, a 256 KiB lossy buffer (above it `lossy` events are skipped), a 1 MiB hard buffer (above it the connection closes with 4009), silence 75 s (4408), a sweep every 30 s (also session revocation: 4401).
+`WebServerOptions.socket = {publisher, presence?, limits?}`; `presence` is required when any channel sets `presence: true`. The default limits: frame 16 KiB (also the `maxPayload` of the socket), 32 channels per connection, a token bucket of 40 frames refilled at 10 per second, a 256 KiB lossy buffer (above it `lossy` events are skipped), a 1 MiB hard buffer (above it the connection closes with 4009), silence 75 s (4408), a sweep every 30 s that closes idle connections only.
+
+Revocation closes sockets outside that sweep. `SocketServer`, through which every socket passes, listens to `token.account.revoked` and `token.session.revoked` on the blacklist's `EventBus`. On an account event it closes with `4401` every connection of that account whose token was issued up to `revokedAt`; on a session event every connection with that `sid`. The rule is the blacklist's `isRevoked`, so a token issued after an account revocation keeps its socket. A revocation recorded between the authentication middleware and `accept` closes the socket before any `connection` listener runs. A guest socket is never closed this way; a token without `sid` is closed by account events only.
 
 ## 8. Protocol
 

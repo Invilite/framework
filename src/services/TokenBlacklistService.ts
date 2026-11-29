@@ -1,60 +1,66 @@
 import {Logger} from "@invilite/logger";
+import EventBus from "@invilite/eventbus";
+import {JwtPayload} from "jsonwebtoken";
+import {AuthService} from "./AuthService";
+import {TOKEN_ACCOUNT_REVOKED_EVENT, TokenAccountRevokedEvent} from "../types/interfaces/TokenAccountRevokedEvent";
+import {TOKEN_SESSION_REVOKED_EVENT, TokenSessionRevokedEvent} from "../types/interfaces/TokenSessionRevokedEvent";
 
-/**
- * Transport seam for propagating token revocations to other application
- * instances. Deliberately narrow and domain-specific (not a generic
- * publish/subscribe port) so this service never grows into a third event
- * mechanism next to EventBus/NATS. Implementations live outside this file
- * (e.g. NatsTokenRevocationTransport); passing null keeps the service fully
- * functional as a single-instance blacklist.
- */
+export type AccountRevocationHandler = (userIds: number[], revokedAt: Date, expiresAt: Date | null) => void | Promise<void>;
+export type SessionRevocationHandler = (sessionIds: number[], expiresAt: Date | null) => void | Promise<void>;
+
 export interface TokenRevocationTransport {
-    publishRevocation(userIds: number[], revokedAt: Date): Promise<void>;
-    subscribeToRevocations(handler: (userIds: number[], revokedAt: Date) => void | Promise<void>): Promise<void>;
+    publishAccountRevocation(userIds: number[], revokedAt: Date, expiresAt: Date, sessionIds: number[]): Promise<void>;
+    publishSessionRevocation(sessionIds: number[], expiresAt: Date): Promise<void>;
+    subscribeToRevocations(handler: AccountRevocationHandler): Promise<void>;
+    subscribeToSessionRevocations(handler: SessionRevocationHandler): Promise<void>;
     subscribeToReconnects(handler: () => void | Promise<void>): void;
 }
 
 export interface TokenRevocation {
     userId: number;
     revokedAt: Date;
+    sessionId?: number;
 }
 
 export interface TokenRevocationSource {
-    listRevocations(): Promise<TokenRevocation[]>;
+    listRevocations(windowSeconds: number): Promise<TokenRevocation[]>;
 }
 
-/** Access tokens are issued with a 1h TTL (SessionConfig.accessTtlSeconds) - an entry can be pruned after that. */
-export const ACCESS_TOKEN_MAX_TTL_SECONDS: number = 60 * 60;
+export interface TokenClaims {
+    userId: number;
+    issuedAt: number;
+    sessionId: number | null;
+}
 
-/**
- * In-memory JWT blacklist keyed by userId.
- *
- * Semantics (hard requirement): a token is revoked only when it was issued at
- * or before the revocation moment (`iat <= revokedAt`). Tokens issued AFTER the
- * revocation stay valid - otherwise a user could not log back in for the whole
- * TTL window after a password change. For account deletion/blocking the new
- * login is prevented by other gates (user gone / blocked tag), so the iat
- * filter never weakens those cases.
- *
- * Units trap: JWT `iat` is in SECONDS. Compare against
- * Math.floor(revokedAt.getTime() / 1000), never against milliseconds.
- *
- * The map is in-memory and NATS delivery is at-most-once, so the optional
- * TokenRevocationSource (the application's durable record of revocations)
- * refills it on start() and after every transport reconnect. Without a source
- * an instance restart within the TTL window resurrects revoked access tokens
- * for up to 1h.
- */
+export interface TokenBlacklistOptions {
+    maxTokenTtlSeconds: number;
+    eventBus?: EventBus;
+}
+
+interface AccountEntry {
+    revokedAtEpoch: number;
+    expiresAtEpoch: number;
+}
+
 export default class TokenBlacklistService {
-    /** userId -> revocation epoch seconds. */
-    private readonly revokedUsers: Map<number, number> = new Map<number, number>();
+    public static readonly RELOAD_RETRY_FIRST_MS: number = 5_000;
+    public static readonly RELOAD_RETRY_MAX_MS: number = 5 * 60_000;
+
+    public readonly eventBus: EventBus;
+    public readonly maxTokenTtlSeconds: number;
+    private readonly accounts: Map<number, AccountEntry> = new Map<number, AccountEntry>();
+    private readonly sessions: Map<number, number> = new Map<number, number>();
     private subscriptionActive: boolean = false;
+    private reloadRetry: NodeJS.Timeout | null = null;
 
     public constructor(
         private readonly logger: Logger,
-        private readonly transport: TokenRevocationTransport | null = null,
-        private readonly source: TokenRevocationSource | null = null,
+        private readonly transport: TokenRevocationTransport | null,
+        private readonly sources: TokenRevocationSource[],
+        options: TokenBlacklistOptions,
     ) {
+        this.maxTokenTtlSeconds = options.maxTokenTtlSeconds;
+        this.eventBus = options.eventBus ?? EventBus.getChannel();
     }
 
     public async start(): Promise<void> {
@@ -63,97 +69,230 @@ export default class TokenBlacklistService {
         }
 
         if (!this.transport) {
-            await this.loadSource();
+            await this.loadSources();
             return;
         }
 
-        await this.transport.subscribeToRevocations((userIds: number[], revokedAt: Date): void => {
+        await this.transport.subscribeToRevocations((userIds: number[], revokedAt: Date, expiresAt: Date | null): void => {
+            const effectiveExpiry: Date = expiresAt ?? this.defaultExpiry(revokedAt);
             for (const userId of userIds) {
-                this.rememberRevocation(userId, revokedAt);
+                this.rememberAccount(userId, revokedAt, effectiveExpiry);
             }
-            this.logger.debug(`[TokenBlacklist] received revocation for ${userIds.length} user(s) from transport`);
+            this.logger.debug(`[TokenBlacklist] received an account revocation for ${userIds.length} user(s) from the transport`);
+        });
+        await this.transport.subscribeToSessionRevocations((sessionIds: number[], expiresAt: Date | null): void => {
+            this.rememberSessions(sessionIds, expiresAt ?? this.defaultExpiry(new Date()));
+            this.logger.debug(`[TokenBlacklist] received a revocation of ${sessionIds.length} session(s) from the transport`);
         });
         this.transport.subscribeToReconnects(async (): Promise<void> => {
-            try {
-                await this.loadSource();
-            } catch (e: unknown) {
-                this.logger.error(`[TokenBlacklist] reloading revocations after a reconnect failed: ${(e as {message?: string} | null)?.message || e}`);
-            }
+            this.cancelReloadRetry();
+            await this.reloadUntilLoaded(0);
         });
-        await this.loadSource();
+        await this.loadSources();
         this.subscriptionActive = true;
         this.logger.notice('[TokenBlacklist] started (transport connected)');
     }
 
     public stop(): void {
-        // The transport owns its subscription lifecycle; nothing to tear down here.
         this.subscriptionActive = false;
+        this.cancelReloadRetry();
     }
 
-    /**
-     * Revokes all access tokens issued up to `revokedAt` for the given users.
-     * The local map is updated synchronously FIRST (this instance is protected
-     * immediately, no round-trip through the transport), then the revocation is
-     * broadcast. Idempotent - repeated calls only move the timestamp forward.
-     * Resolves false when the broadcast was not confirmed - the caller decides
-     * whether to report it; the local revocation stands either way.
-     */
-    public async revokeAllForUser(userId: number, revokedAt: Date = new Date()): Promise<boolean> {
-        this.rememberRevocation(userId, revokedAt);
+    public async revokeAllForUser(userId: number, sessionIds: number[], revokedAt: Date = new Date()): Promise<boolean> {
+        const expiresAt: Date = this.defaultExpiry(revokedAt);
+        this.rememberAccount(userId, revokedAt, expiresAt);
+        this.rememberSessions(sessionIds, expiresAt);
 
         if (!this.transport) {
             return true;
         }
 
         try {
-            await this.transport.publishRevocation([userId], revokedAt);
+            await this.transport.publishAccountRevocation([userId], revokedAt, expiresAt, sessionIds);
             return true;
         } catch (e: unknown) {
-            this.logger.error(`[TokenBlacklist] failed to publish revocation for user ${userId}: ${(e as {message?: string} | null)?.message || e}`);
+            this.logger.error(`[TokenBlacklist] failed to publish the revocation of user ${userId}: ${(e as {message?: string} | null)?.message || e}`);
             return false;
         }
     }
 
-    /**
-     * True when the token was issued at or before the stored revocation moment.
-     * Lazily prunes expired entries (revokedAt + max token TTL) on read - no timers.
-     */
-    public isRevoked(userId: number, tokenIatSeconds: number): boolean {
-        const revokedAtEpoch: number | undefined = this.revokedUsers.get(userId);
-        if (revokedAtEpoch === undefined) {
-            return false;
+    public async revokeSession(sessionId: number, expiresAt: Date): Promise<boolean> {
+        this.rememberSessions([sessionId], expiresAt);
+
+        if (!this.transport) {
+            return true;
         }
 
-        const nowEpochSeconds: number = Math.floor(Date.now() / 1000);
-        if (nowEpochSeconds > revokedAtEpoch + ACCESS_TOKEN_MAX_TTL_SECONDS) {
-            this.revokedUsers.delete(userId);
+        try {
+            await this.transport.publishSessionRevocation([sessionId], expiresAt);
+            return true;
+        } catch (e: unknown) {
+            this.logger.error(`[TokenBlacklist] failed to publish the revocation of session ${sessionId}: ${(e as {message?: string} | null)?.message || e}`);
             return false;
         }
-
-        return tokenIatSeconds <= revokedAtEpoch;
     }
 
-    private async loadSource(): Promise<void> {
-        if (!this.source) {
+    public isRevoked(claims: TokenClaims): boolean {
+        const nowEpochSeconds: number = TokenBlacklistService.nowEpochSeconds();
+
+        const accountEntry: AccountEntry | undefined = this.accounts.get(claims.userId);
+        if (accountEntry !== undefined) {
+            if (nowEpochSeconds > accountEntry.expiresAtEpoch) {
+                this.accounts.delete(claims.userId);
+            } else if (claims.issuedAt <= accountEntry.revokedAtEpoch) {
+                return true;
+            }
+        }
+
+        if (claims.sessionId === null) {
+            return false;
+        }
+
+        const sessionExpiresAtEpoch: number | undefined = this.sessions.get(claims.sessionId);
+        if (sessionExpiresAtEpoch === undefined) {
+            return false;
+        }
+        if (nowEpochSeconds > sessionExpiresAtEpoch) {
+            this.sessions.delete(claims.sessionId);
+            return false;
+        }
+
+        return true;
+    }
+
+    public static claimsOf(payload: JwtPayload | null | undefined): TokenClaims | null {
+        const userId: unknown = payload?.metadata?.userId;
+        if (!payload || typeof userId !== 'number') {
+            return null;
+        }
+
+        return {
+            userId,
+            issuedAt: payload.iat ?? 0,
+            sessionId: typeof payload.sid === 'number' ? payload.sid : null,
+        };
+    }
+
+    public entryCount(): {accounts: number; sessions: number} {
+        return {accounts: this.accounts.size, sessions: this.sessions.size};
+    }
+
+    private async reloadUntilLoaded(failedAttempts: number): Promise<void> {
+        try {
+            await this.loadSources();
+        } catch (e: unknown) {
+            const delayMs: number = Math.min(TokenBlacklistService.RELOAD_RETRY_FIRST_MS * 2 ** failedAttempts, TokenBlacklistService.RELOAD_RETRY_MAX_MS);
+            this.logger.error(`[TokenBlacklist] reloading revocations after a reconnect failed, next try in ${Math.round(delayMs / 1000)} s: ${(e as {message?: string} | null)?.message || e}`);
+            this.reloadRetry = setTimeout((): void => {
+                this.reloadRetry = null;
+                void this.reloadUntilLoaded(failedAttempts + 1);
+            }, delayMs);
+            this.reloadRetry.unref();
+        }
+    }
+
+    private cancelReloadRetry(): void {
+        if (this.reloadRetry !== null) {
+            clearTimeout(this.reloadRetry);
+            this.reloadRetry = null;
+        }
+    }
+
+    private async loadSources(): Promise<void> {
+        const windowSeconds: number = this.maxTokenTtlSeconds + AuthService.CLOCK_TOLERANCE_SECONDS;
+        let loaded: number = 0;
+        for (const source of this.sources) {
+            const revocations: TokenRevocation[] = await source.listRevocations(windowSeconds);
+            for (const revocation of revocations) {
+                const expiresAt: Date = this.defaultExpiry(revocation.revokedAt);
+                if (revocation.sessionId !== undefined) {
+                    this.rememberSessions([revocation.sessionId], expiresAt);
+                } else {
+                    this.rememberAccount(revocation.userId, revocation.revokedAt, expiresAt);
+                }
+            }
+            loaded += revocations.length;
+        }
+        if (this.sources.length > 0) {
+            this.logger.info(`[TokenBlacklist] loaded ${loaded} revocation(s) from ${this.sources.length} source(s)`);
+        }
+    }
+
+    private defaultExpiry(revokedAt: Date): Date {
+        return new Date(revokedAt.getTime() + (this.maxTokenTtlSeconds + AuthService.CLOCK_TOLERANCE_SECONDS) * 1000);
+    }
+
+    private rememberAccount(userId: number, revokedAt: Date, expiresAt: Date): void {
+        const nowEpochSeconds: number = TokenBlacklistService.nowEpochSeconds();
+        this.pruneExpired(nowEpochSeconds);
+
+        const revokedAtEpoch: number = Math.floor(revokedAt.getTime() / 1000);
+        const expiresAtEpoch: number = Math.floor(expiresAt.getTime() / 1000);
+        if (expiresAtEpoch < nowEpochSeconds) {
             return;
         }
 
-        const revocations: TokenRevocation[] = await this.source.listRevocations();
-        for (const revocation of revocations) {
-            this.rememberRevocation(revocation.userId, revocation.revokedAt);
+        const existing: AccountEntry | undefined = this.accounts.get(userId);
+        const nextEntry: AccountEntry = {
+            revokedAtEpoch: existing ? Math.max(existing.revokedAtEpoch, revokedAtEpoch) : revokedAtEpoch,
+            expiresAtEpoch: existing ? Math.max(existing.expiresAtEpoch, expiresAtEpoch) : expiresAtEpoch,
+        };
+        if (existing && existing.revokedAtEpoch === nextEntry.revokedAtEpoch && existing.expiresAtEpoch === nextEntry.expiresAtEpoch) {
+            return;
         }
-        this.logger.info(`[TokenBlacklist] loaded ${revocations.length} revocation(s) from the source`);
+
+        this.accounts.set(userId, nextEntry);
+        const event: TokenAccountRevokedEvent = {userId, revokedAt: new Date(nextEntry.revokedAtEpoch * 1000)};
+        this.announce(TOKEN_ACCOUNT_REVOKED_EVENT, event);
     }
 
-    private rememberRevocation(userId: number, revokedAt: Date): void {
-        const revokedAtEpoch: number = Math.floor(revokedAt.getTime() / 1000);
-        const existing: number | undefined = this.revokedUsers.get(userId);
+    private rememberSessions(sessionIds: number[], expiresAt: Date): void {
+        const nowEpochSeconds: number = TokenBlacklistService.nowEpochSeconds();
+        this.pruneExpired(nowEpochSeconds);
 
-        // Keep the LATEST revocation: "tokens issued <= revokedAt are invalid" means a
-        // later timestamp invalidates a wider range. Keeping an earlier one would
-        // resurrect tokens issued between the two revocations.
-        if (existing === undefined || revokedAtEpoch > existing) {
-            this.revokedUsers.set(userId, revokedAtEpoch);
+        const expiresAtEpoch: number = Math.floor(expiresAt.getTime() / 1000);
+        if (expiresAtEpoch < nowEpochSeconds) {
+            return;
         }
+
+        const changed: number[] = [];
+        for (const sessionId of sessionIds) {
+            const existing: number | undefined = this.sessions.get(sessionId);
+            if (existing !== undefined && existing >= expiresAtEpoch) {
+                continue;
+            }
+            this.sessions.set(sessionId, expiresAtEpoch);
+            changed.push(sessionId);
+        }
+
+        if (changed.length > 0) {
+            const event: TokenSessionRevokedEvent = {sessionIds: changed};
+            this.announce(TOKEN_SESSION_REVOKED_EVENT, event);
+        }
+    }
+
+    private pruneExpired(nowEpochSeconds: number): void {
+        for (const [userId, entry] of this.accounts) {
+            if (nowEpochSeconds > entry.expiresAtEpoch) {
+                this.accounts.delete(userId);
+            }
+        }
+        for (const [sessionId, expiresAtEpoch] of this.sessions) {
+            if (nowEpochSeconds > expiresAtEpoch) {
+                this.sessions.delete(sessionId);
+            }
+        }
+    }
+
+    private announce(eventName: string, event: TokenAccountRevokedEvent | TokenSessionRevokedEvent): void {
+        try {
+            this.eventBus.emit(eventName, event);
+        } catch (e: unknown) {
+            this.logger.error(`[TokenBlacklist] a listener of ${eventName} failed: ${(e as {message?: string} | null)?.message || e}`);
+        }
+    }
+
+    private static nowEpochSeconds(): number {
+        return Math.floor(Date.now() / 1000);
     }
 }

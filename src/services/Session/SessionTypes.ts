@@ -17,27 +17,40 @@ export interface SessionIdentityProvider {
 }
 
 export interface RefreshTokenRecord {
+    sessionId: number;
     userId: number;
-    tokenHash: string;
+    channel: string;
+    matched: 'current' | 'previous';
+    previousAccepted: boolean;
     expiresAt: Date | null;
     revokedAt: Date | null;
 }
 
 export interface NewRefreshToken {
     userId: number;
+    channel: string;
     tokenHash: string;
     ipAddress: string;
     userAgent: string;
-    expiresAt: Date;
+    refreshTtlSeconds: number;
 }
 
 /** Durable storage of refresh tokens (hashes only) - the source of truth for revocation. */
 export interface RefreshTokenStore {
     find(tokenHash: string): Promise<RefreshTokenRecord | null>;
-    insert(token: NewRefreshToken): Promise<void>;
-    touch(tokenHash: string): Promise<void>;
-    revoke(tokenHash: string): Promise<void>;
-    revokeAllForUser(userId: number): Promise<void>;
+    insert(token: NewRefreshToken): Promise<number>;
+    touch(sessionId: number, presentedHash: string): Promise<boolean>;
+    rotate(sessionId: number, currentHash: string, newHash: string, rotateAfterSeconds: number, refreshTtlSeconds: number): Promise<boolean>;
+    revoke(sessionId: number): Promise<void>;
+    revokeAllForUser(userId: number): Promise<number[]>;
+}
+
+export interface SessionChannelConfig {
+    name: string;
+    audience: string[];
+    accessTtlSeconds: number;
+    refreshTtlSeconds: number;
+    refreshRotateAfterSeconds: number | null;
 }
 
 export interface SessionCookieConfig {
@@ -50,14 +63,20 @@ export interface SessionCookieConfig {
 }
 
 export interface SessionConfig {
-    accessTtlSeconds: number;
-    refreshTtlSeconds: number;
+    channel: SessionChannelConfig;
     cookies: SessionCookieConfig;
 }
 
-export const DEFAULT_SESSION_CONFIG: SessionConfig = {
+export const DEFAULT_WEB_CHANNEL: SessionChannelConfig = {
+    name: 'web',
+    audience: ['web'],
     accessTtlSeconds: 60 * 60,
     refreshTtlSeconds: 30 * 24 * 60 * 60,
+    refreshRotateAfterSeconds: null,
+};
+
+export const DEFAULT_SESSION_CONFIG: SessionConfig = {
+    channel: DEFAULT_WEB_CHANNEL,
     cookies: {
         accessName: 'accessToken',
         refreshName: 'refreshToken',

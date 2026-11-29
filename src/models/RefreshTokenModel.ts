@@ -2,11 +2,15 @@ import AbstractModel from "./AbstractModel";
 
 export class RefreshTokenModel extends AbstractModel {
     protected user_id: number = 0;
+    protected previous_accepted: boolean = false;
+    protected channel: string = "";
     protected token_hash: string = "";
+    protected previous_token_hash: string | null = null;
     protected ip_address: string = "";
     protected user_agent: string = "";
 
     protected created_at: Date | null = null;
+    protected token_issued_at: Date | null = null;
     protected expires_at: Date | null = null;
     protected last_used_at: Date | null = null;
     protected revoked_at: Date | null = null;
@@ -79,6 +83,22 @@ export class RefreshTokenModel extends AbstractModel {
 
     public getRevokedAt(): Date | null {
         return this.revoked_at;
+    }
+
+    public getChannel(): string {
+        return this.channel;
+    }
+
+    public getTokenIssuedAt(): Date | null {
+        return this.token_issued_at;
+    }
+
+    public getPreviousTokenHash(): string | null {
+        return this.previous_token_hash;
+    }
+
+    public getPreviousAccepted(): boolean {
+        return this.previous_accepted;
     }
 
     public isExpired(): boolean {

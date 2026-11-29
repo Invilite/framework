@@ -5,6 +5,8 @@ import {SecretGuard} from "../decorators/SecretGuard";
 
 @SecretGuard
 export class AuthService {
+    public static readonly CLOCK_TOLERANCE_SECONDS: number = 30;
+
     private readonly keyId: string;
     private readonly algorithm: Algorithm;
     private readonly secretKey: string | Buffer;
@@ -19,7 +21,7 @@ export class AuthService {
         this.issuer = issuer;
     }
 
-    public createToken(payload: object, subject: string, expiresIn: number, audience: string[] = ['api', 'web', 'mobile']): Promise<string> {
+    public createToken(payload: object, subject: string, expiresIn: number, audience: string[]): Promise<string> {
         return new Promise<string>((resolve, reject): void => {
             const signOptions: SignOptions = {
                 audience,
@@ -49,12 +51,12 @@ export class AuthService {
         });
     }
 
-    public verifyToken(token: string, audience: string[] = ['web']): Promise<Jwt> {
+    public verifyToken(token: string, audience: string[]): Promise<Jwt> {
         return new Promise((resolve, reject): void => {
             const verifyOptions: VerifyOptions = {
                 algorithms: ["HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "ES256", "ES384", "ES512", "PS256", "PS384", "PS512"],
                 audience: audience as [string, ...string[]],
-                clockTolerance: 30,
+                clockTolerance: AuthService.CLOCK_TOLERANCE_SECONDS,
                 complete: true,
                 issuer: this.issuer,
                 ignoreExpiration: false,

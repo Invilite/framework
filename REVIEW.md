@@ -178,17 +178,17 @@ Register of non-obvious behaviors in this framework: things that caused (or coul
    *Tell:* a diff moving `express.static` behind `AuthorizationMiddleware` in the constructor.
    *Check:* the static block stays before the auth middleware (the constructor comment documents the reason). `src/infrastructure/Server/WebServer.ts`.
 
-6. **Refresh token rotation would need a grace window.** Today the token is not rotated, so parallel refreshes (several tabs) are harmless; introducing rotation without accepting the previous token briefly logs users out on concurrent requests.
-   *Tell:* a `replaced_by`/rotation change in the store or `refresh`.
-   *Check:* rotation accepts the predecessor for a short window. `src/services/Session/SessionService.ts` (`refresh`).
+6. **Refresh token rotation is one conditional `UPDATE`, and `touch` confirms only the presented token.** `rotate` moves `token_hash` to `previous_token_hash`, accepts the previous token and resets `token_issued_at`/`expires_at` only when the row is still unrevoked, still holds the presented hash and is older than `refreshRotateAfterSeconds`; `touch` clears `previous_accepted` only when the presented hash is still current, so a parallel refresh that rotated in between leaves the previous token usable.
+   *Tell:* age or expiry computed in Node instead of `make_interval`; a rotation in two statements (`SELECT` then `UPDATE`); `touch` clearing `previous_accepted` unconditionally; `find` without `previous_token_hash`.
+   *Check:* two parallel refreshes cannot both rotate, and a refresh whose response was lost still works with the previous token; `test/unit/PostgresRefreshTokenStore.test.ts` and `test/unit/SessionIssuer.test.ts` stay green. `src/services/Session/PostgresRefreshTokenStore.ts` (`rotate`, `touch`), `src/services/Session/SessionIssuer.ts` (`refresh`).
 
 7. **Token blacklist semantics: `iat` is in seconds, revocations move forward, and the map is in-memory.** Comparing `iat` (seconds) with `Date.now()` (ms) makes the blacklist never match; keeping `Math.min` of two revocations resurrects tokens issued between them. The map survives a restart or a missed NATS message only through the application's `TokenRevocationSource` (read on `start()` and after every transport reconnect): a revocation the source does not return is lost on restart and revoked access tokens work again for up to the TTL. `start()` rejects when the source fails, and `revokeAllForUser` resolves `false` when NATS did not confirm the broadcast within `REVOCATION_CONFIRM_TIMEOUT_MS`.
    *Tell:* a comparison without `/1000`; `Math.min` in `rememberRevocation`; `start()` loading the source before subscribing to the transport (a broadcast during the load is lost); an application that adds a new way to end sessions (`endAll`) without extending its source; a source returning revocations older than the TTL (they only fill the map); a caller of `endAll`/`revokeAllForUser` on an admin path that ignores the `false` result.
    *Check:* `test/unit/TokenBlacklistService.test.ts` (seconds, monotonicity, source, reconnect) stays green. `src/services/TokenBlacklistService.ts`, `src/services/NatsTokenRevocationTransport.ts`.
 
-8. **A Bearer token with the default audience is a full web session.** `SEC` `verifyToken` defaults to `aud: ['web']`, so a token minted for an API/MCP client verifies everywhere `AuthorizationMiddleware` runs, including write routes, although it never had a cookie.
-   *Tell:* a new route accepting `Authorization: Bearer` without choosing an audience; a change to the default audience list.
-   *Check:* token-issuing paths mint a distinct audience and verifying routes pass it explicitly to `verifyToken(token, ['...'])`. `src/services/AuthService.ts` (`createToken`/`verifyToken`).
+8. **Outside a Bearer zone a browser token sent as Bearer is a full web session.** `SEC` `WebServer` and `SocketServer` verify outside zones with the session channel's audience (`['web']` by default), so a browser token put into `Authorization: Bearer` reaches every write route, although it never had a cookie. `AuthService.verifyToken` has no default audience any more: the audience is chosen where the request is verified.
+   *Tell:* an API route outside every zone accepting `Authorization: Bearer`; a `verifyToken` call without an audience; a zone using the browser audience.
+   *Check:* API clients get their own audience and a `bearerZones` prefix; `test/unit/AuthorizationMiddlewareZones.test.ts` and `test/unit/WebServerBearerZones.test.ts` stay green. `src/services/AuthService.ts` (`createToken`/`verifyToken`), `src/infrastructure/Server/http/middleware/AuthorizationMiddleware.ts`.
 
 9. **`@RequiresAuth` on a socket entry point is read from metadata, not the wrapper.** The HTTP wrapper reads `request.auth` from the first argument; socket methods receive `(ws, request)` and call `unguardedMethod`. The upgrade path checks the requirement before the handshake (401 guest / 404 missing role); `@SocketMessage` handlers check it before the method.
    *Tell:* a socket code path calling `controller[method]` instead of `unguardedMethod`, or reading roles differently than `readRequiredAuth`.
@@ -197,6 +197,26 @@ Register of non-obvious behaviors in this framework: things that caused (or coul
 10. **Middleware running on a WebSocket upgrade sees a fake request/response.** `SEC` The adapter builds a minimal req (no `query`, no Express parser chain) and res (no `redirect()`); a middleware written for HTTP can crash the process from a promise handler (an unhandled rejection kills Node), and an unreturned promise chain lets the upgrade proceed before auth settles.
     *Tell:* new middleware on the upgrade path assuming `request.query`/`response.redirect` exist; an async middleware whose internal promise chain is not returned; removal of the try/catch or the `typeof response.redirect === 'function'` guard.
     *Check:* upgrade middleware tolerates the missing fields; the adapter awaits the chain; failures end in `rejectHandshake` (401/500); `test/unit/SocketServerUpgrade.test.ts` and `test/unit/AuthorizationMiddleware.test.ts` stay green. `src/infrastructure/Server/MiddlewareAdapter.ts`, `src/infrastructure/Server/SocketServer.ts`.
+
+12. **A session id is a number at the store boundary, never a driver string.** `refresh_tokens.id` may come back as a string; `sessionIdOf` converts it and throws for a value above `Number.MAX_SAFE_INTEGER` or at or below zero, because a string id silently misses every blacklist lookup (`Map` keys and `===` never match).
+    *Tell:* a row id passed on without conversion; `Number(...)` without the safe-integer check; a new store method returning an id without `sessionIdOf`.
+    *Check:* every id leaving the store goes through `sessionIdOf`; a 64-bit column needs a deliberate representation. `src/services/Session/PostgresRefreshTokenStore.ts` (`sessionIdOf`), `src/services/Session/SessionTypes.ts` (`RefreshTokenRecord.sessionId`, `insert`).
+
+13. **Blacklist `expiresAt` must include `AuthService.CLOCK_TOLERANCE_SECONDS`.** `verifyToken` accepts a token up to 30 s after `exp`, so an entry that expires at `revokedAt + maxTokenTtlSeconds` (or `now + accessTtlSeconds`) lets that token back in during the tolerance; the source window is widened the same way.
+    *Tell:* `expiresAt` built from a TTL alone; a new entry type or revocation path with its own expiry arithmetic; a source called with `maxTokenTtlSeconds` instead of `maxTokenTtlSeconds + 30`.
+    *Check:* account, session and restored entries all add the tolerance; `test/unit/TokenBlacklistService.test.ts` (the +86429 s / +86431 s case) stays green. `src/services/TokenBlacklistService.ts` (`defaultExpiry`), `src/services/Session/SessionIssuer.ts` (`endSession`).
+
+14. **`EventBus.emit` is synchronous and does not catch listener errors; the blacklist wraps `announce` in try/catch.** A throwing listener of `token.account.revoked`/`token.session.revoked` would otherwise abort the revocation call after the map update, and a slow listener delays the caller; `SocketServer` catches per socket itself.
+    *Tell:* a new `emit` of a revocation event outside `announce`; a listener that awaits I/O; removal of the try/catch in `announce` or of the per-socket catch in `closeRevoked`.
+    *Check:* a throwing listener still lets the revocation return and the other sockets close; `src/services/TokenBlacklistService.ts` (`announce`), `src/infrastructure/Server/SocketServer.ts` (`closeRevoked`).
+
+15. **A route that authenticates by body must not sit in a Bearer zone.** Inside a zone every `Authorization` header is verified before the route runs: a client that keeps sending its expired or revoked token gets 401 `token_expired`/`token_revoked` and can neither log in, refresh nor log out. A request without the header is anonymous, and the framework has no per-route exception for a path prefix.
+    *Tell:* a login, refresh or logout route under `bearerZones[].pathPrefix`; an API client that attaches the access token to every request.
+    *Check:* such routes are registered outside every zone; `test/unit/WebServerBearerZones.test.ts` covers zone errors only. `src/infrastructure/Server/http/middleware/AuthorizationMiddleware.ts` (`authorizeInZone`), `src/infrastructure/Server/http/BearerZone.ts` (`matchBearerZone`).
+
+16. **A zone must match the path the way Express routes do.** `SEC` Express routes are case-insensitive (no `case sensitive routing`), so `/APP/API/v1/me` reaches the route of `/app/api/v1/me`. A case-sensitive zone check would miss it, take the cookie path with its inline refresh, and open a zone route with a browser session. `matchBearerZone` compares lower case; the `Bearer` scheme is case-insensitive too.
+    *Tell:* a zone check with `startsWith` on the raw path; enabling `case sensitive routing` or `strict routing` without revisiting `matchBearerZone`; a new place that decides "inside a zone" by itself.
+    *Check:* every zone decision calls `matchBearerZone`; `test/unit/AuthorizationMiddlewareZones.test.ts` and `test/unit/WebServerBearerZones.test.ts` (letter-case cases).
 
 ---
 
@@ -309,6 +329,18 @@ Register of non-obvious behaviors in this framework: things that caused (or coul
 14. **An upgrade cannot refresh the session cookies.** The upgrade runs the authorization middleware without a session, so a page open longer than the access token lives reconnects as a guest and `@RequiresAuth()` on `connect` refuses it with 401 before `hello`. Retrying with the same cookies never succeeds. The client therefore asks `GET <path>/session` (a normal HTTP request, where the application refreshes the token and sets new cookies) before each retry that follows a connection closed before `hello`; a connection that had said `hello` reconnects without it. Every session request goes through `requestSession`, which gives up after `REQUEST_TIMEOUT`: a stalled request would otherwise leave the client offline with no timer armed.
     *Tell:* a change to `lost`, `scheduleReconnect` or `hello` in the connection script that drops or moves the `closedBeforeHello` flag; a reconnect path that calls `connect()` directly after a pre-`hello` close; a direct `fetchSession(...)` call instead of `requestSession()`.
     *Check:* `test/unit/SocketClientConnection.test.ts` ("fetches the session before reconnecting after a connection that closed before hello", "reconnects without a session request after a connection that had said hello", "reconnects even when the session request fails") stays green. `src/client/socket/websocket-events-connection.js`.
+
+15. **A revocation recorded outside `TokenBlacklistService` closes no socket.** Sockets close only on `token.account.revoked`/`token.session.revoked` from the blacklist's `eventBus`; a path that sets `revoked_at`, deletes rows or keeps its own denylist emits no event, so the sockets of that account or session stay open until they close for another reason.
+    *Tell:* a new `UPDATE ... revoked_at` or delete of refresh tokens outside the store; a service that blocks an account without `revokeAllForUser`; a caller that replaces `SessionService.endAll` with its own store call.
+    *Check:* every revocation ends in `revokeAllForUser`/`revokeSession` on the same blacklist instance the sockets listen to; a revocation no `TokenRevocationSource` returns is the same gap after a restart. `src/services/TokenBlacklistService.ts`, `src/infrastructure/Server/SocketServer.ts` (constructor), `src/services/Session/SessionIssuer.ts` (`end`, `endAll`).
+
+16. **A socket accepted outside `SocketServer` is never closed on revocation.** `SocketServer` keeps a `Map<WebSocket, TokenClaims | null>` and subscribes to the events; a socket created with `handleUpgrade` on a raw `ws.Server`, or in a process that does not share the blacklist's `EventBus`, is not in that map, so no revocation reaches it. `@SocketEndpoint` sockets are covered because `SocketRegistry` builds one `SocketServer` per endpoint.
+    *Tell:* a new `new WebSocketServer`/`handleUpgrade` on the HTTP server; a component that opens a socket without `SocketRegistry.build`; removal of `connections.set` from `accept`.
+    *Check:* every upgrade goes through `SocketServer`; a revocation recorded between the middleware and `accept` closes before any `connection` listener; `test/unit/SocketServerRevocation.test.ts`. `src/infrastructure/Server/SocketServer.ts` (`accept`), `src/infrastructure/Server/SocketRegistry.ts` (`build`, `serve`).
+
+17. **`ws.close()` does not stop incoming frames.** `SEC` `ws` keeps emitting `message` while the closing handshake runs, up to `CLOSE_TIMEOUT` (30 s), so a revoked client that ignores the close frame keeps talking to every `message` listener. `SocketServer.closeRevokedSocket` closes with `4401`, pauses reading at once and terminates after `REVOKED_CLOSE_GRACE_MS`.
+    *Tell:* a revocation path that calls `ws.close(4401)` directly; removal of `pause()` or of the terminate timer.
+    *Check:* `test/unit/SocketServerRevocation.test.ts` ("stops reading frames of a revoked socket at once"). `src/infrastructure/Server/SocketServer.ts` (`closeRevokedSocket`).
 
 ---
 
@@ -481,3 +513,11 @@ Register of non-obvious behaviors in this framework: things that caused (or coul
 11. **Only TEXT values are escaped in the iCalendar writer.** `SEC` `UID`, `URL`, `PRODID`, `METHOD` and `STATUS` are written raw, so a CR/LF in any of them injects extra properties into the feed. `ICalendar` rejects C0 control characters in those properties and requires `URL` to be an absolute `http:`/`https:` URL.
     *Tell:* a new `PROP:${value}` where `value` is caller- or user-supplied; escaping applied only to `SUMMARY`/`DESCRIPTION`/`LOCATION`.
     *Check:* control characters throw and `javascript:`/`ftp:` URLs are rejected; `test/unit/ICalendar.test.ts` covers both. `src/utils/ICalendar.ts` (`assertSafeValue`, `assertHttpUrl`).
+
+---
+
+## Build and packaging
+
+1. **`npm run build` starts with `npm run clean`, which deletes `dist/`.** `clean` removes `build`, `dist` and `coverage`, so a tarball made earlier for another consumer (for example with `npm pack ./build` into `dist/`) disappears on the next build; run `npm run pack:local` when the package is needed, because it builds first and then writes `dist/invilite-framework-<version>.tgz`.
+   *Tell:* a `dist/*.tgz` path read after a build; a CI step that builds, copies the tarball into `dist/`, then builds again.
+   *Check:* the tarball comes from the last build (`npm run pack:local`), never from a `dist/` left over before it. `package.json` (`clean`, `build`, `pack:local`).

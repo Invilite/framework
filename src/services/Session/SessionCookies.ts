@@ -9,11 +9,11 @@ export class SessionCookies {
     public constructor(private readonly config: SessionConfig) {}
 
     public setAccess(response: Response, token: string): void {
-        response.cookie(this.config.cookies.accessName, token, this.options(this.config.accessTtlSeconds * 1000));
+        response.cookie(this.config.cookies.accessName, token, this.options(this.config.channel.accessTtlSeconds * 1000));
     }
 
     public setRefresh(response: Response, token: string): void {
-        response.cookie(this.config.cookies.refreshName, token, this.options(this.config.refreshTtlSeconds * 1000));
+        response.cookie(this.config.cookies.refreshName, token, this.options(this.config.channel.refreshTtlSeconds * 1000));
     }
 
     public clear(response: Response): void {
@@ -23,7 +23,7 @@ export class SessionCookies {
 
     /** Lifetime of the access cookie in milliseconds (scripts schedule their next refresh from it). */
     public accessMaxAge(): number {
-        return this.config.accessTtlSeconds * 1000;
+        return this.config.channel.accessTtlSeconds * 1000;
     }
 
     public readAccess(request: Request): string | undefined {

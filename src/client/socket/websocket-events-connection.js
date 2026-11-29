@@ -24,6 +24,7 @@
         var expectedUser;
         var identityChecked = false;
         var closedBeforeHello = false;
+        var closedByRevocation = false;
         var wanted = {};
         var attempts = 0;
         var retryTimer = null;
@@ -119,7 +120,7 @@
             attempts += 1;
             retryTimer = timers.setTimeout(function () {
                 retryTimer = null;
-                if (closedBeforeHello) {
+                if (closedBeforeHello || closedByRevocation) {
                     refreshSessionThenConnect();
                 } else {
                     connect();
@@ -144,7 +145,12 @@
 
         function refreshSessionThenConnect() {
             requestSession().then(function (body) {
-                expectedUser = body && typeof body.user === 'number' ? body.user : null;
+                var sessionUser = body && typeof body.user === 'number' ? body.user : null;
+                if (closedByRevocation && sessionUser === null) {
+                    setState('idle');
+                    return;
+                }
+                expectedUser = sessionUser;
                 connect();
             }, function () {
                 connect();
@@ -177,6 +183,7 @@
                 }
             }
             if (code === CLOSE_REVOKED) {
+                closedByRevocation = true;
                 identityChecked = false;
             }
             scheduleReconnect();
@@ -230,6 +237,7 @@
             }
             identityChecked = false;
             closedBeforeHello = false;
+            closedByRevocation = false;
             if (user !== connectedAs) {
                 user = connectedAs;
                 emit('identity', user);

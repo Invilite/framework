@@ -61,9 +61,6 @@ export interface SocketHubConnection {
     closed(): void;
 }
 
-/** Session check repeated on every sweep; false closes the connection with 4401 (logout, revoked token). */
-export type SocketSessionCheck = () => boolean;
-
 interface Subscription {
     readonly name: string;
     readonly subject: string;
@@ -77,7 +74,6 @@ interface Member {
     readonly socket: SocketPeer;
     readonly connection: SocketConnection;
     readonly role: string | null;
-    readonly stillValid: SocketSessionCheck | null;
     readonly subscriptions: Map<string, Subscription>;
     readonly pending: Set<string>;
     readonly cancelled: Set<string>;
@@ -150,13 +146,12 @@ export class SocketHub {
         this.types.set(type, handlers);
     }
 
-    public attach(socket: SocketPeer, connection: SocketConnection, role: string | null, stillValid: SocketSessionCheck | null = null): SocketHubConnection {
+    public attach(socket: SocketPeer, connection: SocketConnection, role: string | null): SocketHubConnection {
         const now: number = this.now();
         const member: Member = {
             socket,
             connection,
             role,
-            stillValid,
             subscriptions: new Map<string, Subscription>(),
             pending: new Set<string>(),
             cancelled: new Set<string>(),
@@ -195,14 +190,12 @@ export class SocketHub {
         this.channels.clear();
     }
 
-    /** Closes connections that went silent or whose session is no longer valid. Public for tests. */
+    /** Closes connections that went silent. Public for tests. */
     public sweep(): void {
         const now: number = this.now();
         for (const member of [...this.members]) {
             if (now - member.lastSeen > this.limits.idleMs) {
                 this.close(member, SocketProtocol.CLOSE_IDLE, 'Idle');
-            } else if (member.stillValid !== null && !member.stillValid()) {
-                this.close(member, SocketProtocol.CLOSE_REVOKED, 'Session revoked');
             }
         }
     }

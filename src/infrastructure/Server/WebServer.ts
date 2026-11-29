@@ -28,6 +28,9 @@ import TokenBlacklistService from "../../services/TokenBlacklistService";
 import {RouteDefinition} from "../../types/interfaces/RouteDefinition";
 import HttpError, {LoginRequiredError, NotFoundError, UnauthorizedError} from "../../errors/ApplicationError/HttpError";
 import {REQUIRED_ROLES_METADATA, hasRequiredRoles, unguardedMethod} from "../../decorators/WebServer/RequiresAuth";
+import {RENDER_ROUTE_METADATA} from "../../decorators/WebServer/Render";
+import {DEFAULT_WEB_CHANNEL} from "../../services/Session/SessionTypes";
+import {BearerZone, BearerZoneRouteError, bearerZoneErrorCode, matchBearerZone, sendBearerZoneError} from "./http/BearerZone";
 
 export default class WebServer {
     public static readonly DEFAULT_INTERNAL_ERROR_MESSAGE: string = 'Internal server error. Please try again later.';
@@ -43,6 +46,8 @@ export default class WebServer {
     private readonly upgradeClientAddress: (request: http.IncomingMessage) => string | undefined;
     private readonly notFoundConfig: NotFoundConfig;
     private readonly loginPath: string;
+    private readonly audience: string[];
+    private readonly bearerZones: BearerZone[];
 
     public constructor(logger: Logger, options: WebServerOptions, protected readonly authService: AuthService, protected readonly tokenBlacklist?: TokenBlacklistService) {
         const eventBus: EventBus = EventBus.getChannel();
@@ -52,6 +57,8 @@ export default class WebServer {
         this.internalErrorMessage = options.internalErrorMessage ?? WebServer.DEFAULT_INTERNAL_ERROR_MESSAGE;
         this.notFoundConfig = options.notFound ?? {};
         this.loginPath = options.loginPath ?? '/user/login';
+        this.audience = options.session?.channel.audience ?? options.audience ?? DEFAULT_WEB_CHANNEL.audience;
+        this.bearerZones = options.bearerZones ?? [];
         this.express = express();
         this.express.set('x-powered-by', false);
         this.express.set('trust proxy', options.trustProxy);
@@ -99,7 +106,12 @@ export default class WebServer {
             }
         }
 
-        this.express.use(AuthorizationMiddleware(authService, this.tokenBlacklist, options.session));
+        this.express.use(AuthorizationMiddleware(authService, {
+            audience: this.audience,
+            tokenBlacklist: this.tokenBlacklist,
+            session: options.session,
+            bearerZones: this.bearerZones,
+        }));
 
         if (options.template) {
             const helpers: any = {};
@@ -179,6 +191,8 @@ export default class WebServer {
             logger: this.logger,
             authService: this.authService,
             tokenBlacklist: this.tokenBlacklist,
+            audience: this.audience,
+            bearerZones: this.bearerZones,
             options: options.socket,
             controllerParams: options.controllerParams,
             listenerPaths: this.listenerPaths,
@@ -292,6 +306,8 @@ export default class WebServer {
                         const webSocketServer: SocketServer = new SocketServer(this.server, handler.path, this.logger, this.authService, this.tokenBlacklist, {
                             beforeUpgrade: SocketRegistry.listenerDecision(controller, handler.function),
                             clientAddress: this.upgradeClientAddress,
+                            audience: this.audience,
+                            bearerZones: this.bearerZones,
                         });
                         webSocketServer.on('connection', unguardedMethod(controller, handler.function).bind(controller));
                         this.socketServers.add(webSocketServer);
@@ -309,6 +325,10 @@ export default class WebServer {
 
                         const urlPath: string = path.join('/', baseUrl, '/', route.path);
                         this.logger.trace(`Requests on "${route.method.toUpperCase()} ${urlPath}" will be executed by ${className}.${route.function}()`);
+
+                        if (Reflect.getMetadata(RENDER_ROUTE_METADATA, controller, route.function) && matchBearerZone(this.bearerZones, urlPath)) {
+                            throw new BearerZoneRouteError(`${className}.${route.function}() renders a page under the Bearer zone at "${urlPath}"`);
+                        }
 
                         this.express[route.method](urlPath, this.requestHandler(controller, route));
 
@@ -330,12 +350,19 @@ export default class WebServer {
                                 this.respondNotFound(request, response);
                                 return;
                             }
+                            if (matchBearerZone(this.bearerZones, request.path)) {
+                                sendBearerZoneError(response, 405, 'method_not_allowed', response.locals.requestId);
+                                return;
+                            }
                             this.applyDefaultCacheHeaders(response);
                             response.status(405).end("Method Not Allowed");
                         });
                     }
                 }
             } catch(e) {
+                if (e instanceof BearerZoneRouteError) {
+                    throw e;
+                }
                 this.logger.emergency("Registering controller error:", e);
             }
         });
@@ -350,6 +377,11 @@ export default class WebServer {
     /** The one answer for a path that does not exist; a route hidden from the caller must be indistinguishable from it. */
     private respondNotFound(request: express.Request, response: express.Response): void {
         if (response.headersSent) return;
+
+        if (matchBearerZone(this.bearerZones, request.path)) {
+            sendBearerZoneError(response, 404, 'not_found', response.locals.requestId);
+            return;
+        }
 
         // Strona 404 to HTML per-user (layout z menu zalogowania) — ta sama polityka
         // co @Render; poza requestHandler, więc nagłówek ustawiamy jawnie.
@@ -380,6 +412,10 @@ export default class WebServer {
             }
 
             const clientErrorStatus: number | null = WebServer.clientErrorStatusOf(error);
+            if (clientErrorStatus !== null && matchBearerZone(this.bearerZones, request.path)) {
+                sendBearerZoneError(response, clientErrorStatus, bearerZoneErrorCode(clientErrorStatus), response.locals.requestId);
+                return;
+            }
             if (clientErrorStatus !== null) {
                 const body: string | undefined = error instanceof HttpError ? error.getResponse() : undefined;
                 this.applyDefaultCacheHeaders(response);
@@ -415,6 +451,11 @@ export default class WebServer {
             // Odpowiedź już poszła (kontroler sam zamknął response przed rzuceniem
             // błędu) — end() po finish to ERR_STREAM_WRITE_AFTER_END.
             this.logger.error(error);
+            return;
+        }
+
+        if (matchBearerZone(this.bearerZones, request.path)) {
+            sendBearerZoneError(response, 500, 'internal_error', response.locals.requestId, this.internalErrorMessage);
             return;
         }
 
@@ -561,6 +602,11 @@ export default class WebServer {
                 }
 
                 logger.error(e);
+                if (e instanceof HttpError && matchBearerZone(this.bearerZones, request.path)) {
+                    const status: number = e.getHttpCode();
+                    const errorCode: string = status === 401 ? 'authentication_required' : bearerZoneErrorCode(status);
+                    return sendBearerZoneError(response, status, errorCode, response.locals.requestId);
+                }
                 if (e instanceof HttpError) {
                     this.applyDefaultCacheHeaders(response);
                     if (e instanceof LoginRequiredError) {

@@ -98,10 +98,10 @@ describe("socket hub", () => {
         ]),
     };
 
-    function connect(userId: number | null, role: string | null = null, stillValid: (() => boolean) | null = null): Client {
+    function connect(userId: number | null, role: string | null = null): Client {
         const peer: FakePeer = new FakePeer();
         const connection: SocketConnection = {id: `c${nextId++}`, userId, attributes: {}};
-        return {peer, connection, hub: hub.attach(peer, connection, role, stillValid)};
+        return {peer, connection, hub: hub.attach(peer, connection, role)};
     }
 
     beforeEach(() => {
@@ -468,22 +468,19 @@ describe("socket hub", () => {
         expect(broker.subjects()).toEqual([]);
     });
 
-    it("closes silent connections and connections whose session was revoked", () => {
-        let valid: boolean = true;
+    it("sweep closes idle members only", () => {
         const quiet: Client = connect(1);
-        const talking: Client = connect(2, null, (): boolean => valid);
+        const talking: Client = connect(2);
 
         now += 60_000;
         talking.hub.receive('{"op":"ping"}');
         now += 20_000;
         hub.sweep();
+        hub.sweep();
+
         expect(quiet.peer.closedWith).toEqual({code: 4408, reason: 'Idle'});
         expect(talking.peer.closedWith).toBeNull();
-
-        valid = false;
-        hub.sweep();
-        expect(talking.peer.closedWith).toEqual({code: 4401, reason: 'Session revoked'});
-        expect(hub.stats().connections).toEqual(0);
+        expect(hub.stats().connections).toEqual(1);
     });
 
     it("drops malformed broker payloads", async () => {

@@ -7,7 +7,7 @@ import {Logger} from "@invilite/logger";
 import {Class} from "../../utils/Class";
 import SocketServer, {SocketUpgradeDecision} from "./SocketServer";
 import {WebServerSocketOptions} from "./WebServerOptions";
-import {SocketHub, SocketHubConnection, SocketMessageHandler, SocketPeer, SocketSessionCheck} from "./socket/SocketHub";
+import {SocketHub, SocketHubConnection, SocketMessageHandler, SocketPeer} from "./socket/SocketHub";
 import {SocketPresence} from "../../services/Socket/SocketPresence";
 import {SocketPresenceChange} from "../../types/interfaces/SocketPresenceChange";
 import {SocketProtocol} from "./socket/SocketProtocol";
@@ -21,6 +21,7 @@ import {ExtendedRequest} from "../../models/ExtendedRequest";
 import {ExtendedWebSocket} from "../../models/ExtendedWebSocket";
 import {AuthService} from "../../services/AuthService";
 import TokenBlacklistService from "../../services/TokenBlacklistService";
+import {BearerZone} from "./http/BearerZone";
 import {SocketConnection} from "../../types/interfaces/SocketConnection";
 import {SocketContext} from "../../types/interfaces/SocketContext";
 
@@ -50,6 +51,8 @@ export interface SocketRegistryContext {
     logger: Logger;
     authService: AuthService;
     tokenBlacklist?: TokenBlacklistService;
+    audience?: string[];
+    bearerZones?: BearerZone[];
     options?: WebServerSocketOptions;
     controllerParams?: unknown[];
     /** Paths already served by @WebSocketListener; two upgrade handlers on one path would both take the socket. */
@@ -264,9 +267,11 @@ export class SocketRegistry {
             maxPayload: endpoint.hub.limits.maxFrameLength,
             beforeUpgrade: (request: http.IncomingMessage): Promise<SocketUpgradeDecision> => this.connect(endpoint, request),
             clientAddress: context.clientAddress,
+            audience: context.audience,
+            bearerZones: context.bearerZones,
         });
         socketServer.on('connection', (ws: ExtendedWebSocket, request: http.IncomingMessage, attributes: Record<string, unknown>): void => {
-            this.attach(endpoint, ws, request, attributes, context.tokenBlacklist);
+            this.attach(endpoint, ws, request, attributes);
         });
         this.socketServers.push(socketServer);
         endpoint.hub.start();
@@ -304,15 +309,11 @@ export class SocketRegistry {
         return {accept: true, context: Object.freeze({...attributes})};
     }
 
-    private attach(endpoint: Endpoint, ws: ExtendedWebSocket, request: http.IncomingMessage, attributes: Record<string, unknown>, tokenBlacklist?: TokenBlacklistService): void {
+    private attach(endpoint: Endpoint, ws: ExtendedWebSocket, request: http.IncomingMessage, attributes: Record<string, unknown>): void {
         const auth: ExtendedRequest['auth'] = (request as ExtendedRequest).auth;
         const metadataUserId: unknown = auth?.metadata?.userId;
         const userId: number | null = typeof metadataUserId === 'number' ? metadataUserId : null;
         const role: string | null = typeof auth?.role === 'string' ? auth.role : null;
-        const issuedAt: number = auth?.iat ?? 0;
-        const stillValid: SocketSessionCheck | null = userId !== null && tokenBlacklist !== undefined
-            ? (): boolean => !tokenBlacklist.isRevoked(userId, issuedAt)
-            : null;
         const peer: SocketPeer = {
             get bufferedAmount(): number {
                 return ws.bufferedAmount;
@@ -321,7 +322,7 @@ export class SocketRegistry {
             close: (code: number, reason: string): void => ws.close(code, reason),
         };
         const connection: SocketConnection = {id: ws.socketId, userId, attributes};
-        const hubConnection: SocketHubConnection = endpoint.hub.attach(peer, connection, role, stillValid);
+        const hubConnection: SocketHubConnection = endpoint.hub.attach(peer, connection, role);
         const decoder: TextDecoder = new TextDecoder();
 
         ws.on('message', (data: unknown, isBinary: boolean): void => {

@@ -4,6 +4,40 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). During 0.x a new feature or a breaking change bumps the minor version, a fix bumps the patch.
 
+## [0.4.0] - 2026-11-29
+
+### Added
+
+- Session channels: `SessionChannelConfig`, `DEFAULT_WEB_CHANNEL`, `SessionConfig` (`{channel, cookies}`) and `DEFAULT_SESSION_CONFIG` in `services/Session/SessionTypes`; a refresh token is accepted only by the channel that issued it, with its own audience and lifetimes.
+- `SessionIssuer` (`services/Session/SessionIssuer`): `start`, `refresh`, `end` and `endAll` shared by every channel, with `IssuedSession`, `RefreshOutcome` and optional rotation of the refresh token (`refreshRotateAfterSeconds`); the browser `SessionService` runs on it.
+- Every access token carries `sid`, the numeric id of its refresh token row.
+- `TokenBlacklistService` session entries: `revokeSession(sessionId, expiresAt)`, `revokeAllForUser(userId, sessionIds, revokedAt?)` and `isRevoked({userId, issuedAt, sessionId})`; an entry expires with the life of the tokens it blocks plus `AuthService.CLOCK_TOLERANCE_SECONDS` and is pruned on read and on every write.
+- Revocation events `TOKEN_ACCOUNT_REVOKED_EVENT` (`token.account.revoked`) and `TOKEN_SESSION_REVOKED_EVENT` (`token.session.revoked`) with `TokenAccountRevokedEvent` and `TokenSessionRevokedEvent`, emitted on the blacklist's `eventBus` on every change, also from a transport message or a source reload.
+- Bearer zones: `WebServerOptions.bearerZones` (`BearerZone[]`, `{pathPrefix, audience}`) and the `BearerZone` helpers; inside a zone only an `Authorization: Bearer` token of the zone audience with a numeric `sid` counts, a failed token is 401 `ApiResponse` (`token_expired`, `token_invalid`, `token_revoked`), `@RequiresAuth()` answers 401 `authentication_required`, 404/405/4xx/500 are `ApiResponse` with `errorCode`, a `@Render` route under a zone stops the start and an upgrade gets 401.
+- `SocketServer` closes with `4401` a socket whose account or session was revoked (`SocketServer.CLOSE_REVOKED`), on the blacklist's events, also when the revocation lands between the authentication middleware and `accept`.
+- The browser socket client stops in `idle` after `4401` when the session URL answers without a user, instead of retrying a revoked session.
+
+### Changed
+
+- **Breaking:** `AuthService.createToken` and `verifyToken` require an explicit `audience`; the defaults `['api', 'web', 'mobile']` and `['web']` are gone. `AuthorizationMiddleware(authService, {audience, tokenBlacklist?, session?, bearerZones?})` replaces the positional arguments. Outside zones `WebServer` and `SocketServer` verify with `options.session.channel.audience`, else `WebServerOptions.audience` (required when there is no `session`), else `DEFAULT_WEB_CHANNEL.audience`; an application passes the audience it mints and gives API clients a Bearer zone with their own audience.
+- **Breaking:** `SessionConfig` is `{channel: SessionChannelConfig, cookies: SessionCookieConfig}` instead of `{accessTtlSeconds, refreshTtlSeconds, cookies}`, and `DEFAULT_SESSION_CONFIG` follows. An application moves `accessTtlSeconds` and `refreshTtlSeconds` into `channel` and adds its audience, or spreads `DEFAULT_SESSION_CONFIG` and overrides `channel`.
+- **Breaking:** `RefreshTokenStore.find` returns `RefreshTokenRecord` (`sessionId`, `channel`, `matched`, `previousAccepted`), `insert` returns the session id as a number, `touch(sessionId, presentedHash)`, new `rotate(...)`, `revoke(sessionId)` and `revokeAllForUser` returning the revoked ids; `NewRefreshToken` carries `channel` and `refreshTtlSeconds`. An application with its own store implements the interface; `PostgresRefreshTokenStore` is updated.
+- **Breaking:** `TokenBlacklistService` takes `(logger, transport, sources, {maxTokenTtlSeconds, eventBus?})` and checks `TokenClaims` (`isRevoked({userId, issuedAt, sessionId})`). An application passes the longest channel TTL and keeps a `TokenRevocationSource` for account revocations.
+- **Breaking:** `TokenRevocationSource.listRevocations(windowSeconds)` and `TokenRevocation` with an optional `sessionId`.
+- **Breaking:** `TokenRevocationTransport` publishes `publishAccountRevocation(userIds, revokedAt, expiresAt, sessionIds)` and `publishSessionRevocation(sessionIds, expiresAt)` and has `subscribeToSessionRevocations`; `subscribeToRevocations` stays account-only. An application implementing the interface updates it; `NatsTokenRevocationTransport` does.
+- **Breaking:** `SocketHub.attach(socket, connection, role)` no longer takes `stillValid`, `SocketSessionCheck` is removed and `SocketHub.sweep` closes idle connections only. An application can drop its own revocation timer.
+- **Breaking:** `ApiErrorResponse.errorCode` is a `string` `snake_case` code (was `number`). An application that reads or sets it as a number updates.
+- **Breaking:** the application migrates `public.refresh_tokens`: `channel`, `token_issued_at`, `previous_token_hash`, `previous_accepted` and the unique index on `previous_token_hash`; the SQL and the `DEFAULT 'web'` note are in `docs/sessions.md` (section 5).
+
+### Removed
+
+- **Breaking:** `SessionService.reissue`; call `refresh(request, response)` to mint a token that carries the stored session (`sid`).
+- **Breaking:** `ACCESS_TOKEN_MAX_TTL_SECONDS`; `TokenBlacklistService` requires `maxTokenTtlSeconds` instead.
+
+### Fixed
+
+- `ApiResponse.hasErrors()` threw because it called `fields.size()` as a function; it reads `fields.size`.
+
 ## [0.3.1] - 2026-11-27
 
 ### Fixed

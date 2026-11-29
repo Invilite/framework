@@ -15,10 +15,10 @@ describe('AuthService audience', () => {
         authService = createAuthService();
     });
 
-    it('a token created with audience [https://example.com/mcp] fails verifyToken with the default web audience', async (): Promise<void> => {
+    it('a token created with audience [https://example.com/mcp] fails verifyToken with the web audience', async (): Promise<void> => {
         const token: string = await authService.createToken({metadata: {username: 'alice', userId: 1}}, '1', 3600, [MCP_AUDIENCE]);
 
-        await expect(authService.verifyToken(token)).rejects.toThrow('jwt audience invalid');
+        await expect(authService.verifyToken(token, ['web'])).rejects.toThrow('jwt audience invalid');
     });
 
     it('a token created with audience [https://example.com/mcp] verifies with that audience', async (): Promise<void> => {

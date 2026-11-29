@@ -2,6 +2,7 @@ import compression from "compression";
 import {Request, Response} from "express";
 import {ServeStaticOptions} from "serve-static";
 import {SessionService} from "../../services/Session/SessionService";
+import {BearerZone} from "./http/BearerZone";
 import {SocketPublisher} from "../../services/Socket/SocketPublisher";
 import {SocketPresence} from "../../services/Socket/SocketPresence";
 import {SocketLimits} from "./socket/SocketHub";
@@ -73,6 +74,8 @@ export interface WebServerOptions {
     middlewares?: any[];
     /** Session lifecycle; with it AuthorizationMiddleware refreshes an expired or missing access token in the same request. */
     session?: SessionService;
+    audience?: string[];
+    bearerZones?: BearerZone[];
     notFound?: NotFoundConfig;
     internalServerError?: InternalServerErrorConfig;
     /** Plain-text message for a 500 when no handler or template answers. Default: WebServer.DEFAULT_INTERNAL_ERROR_MESSAGE. */

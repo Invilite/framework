@@ -57,7 +57,7 @@ describe('AuthorizationMiddleware', () => {
     });
 
     it('no token -> next() synchronously, no auth', async (): Promise<void> => {
-        const middleware = AuthorizationMiddleware(authService);
+        const middleware = AuthorizationMiddleware(authService, {audience: ['web']});
         const request = createExpressLikeRequest();
         const response = createExpressLikeResponse();
         const next = jest.fn();
@@ -70,8 +70,8 @@ describe('AuthorizationMiddleware', () => {
     });
 
     it('valid token -> auth set and next() called after await (race regression)', async (): Promise<void> => {
-        const token: string = await authService.createToken({metadata: {username: 'alice', userId: 1}}, '1', 3600);
-        const middleware = AuthorizationMiddleware(authService);
+        const token: string = await authService.createToken({metadata: {username: 'alice', userId: 1}}, '1', 3600, ['web']);
+        const middleware = AuthorizationMiddleware(authService, {audience: ['web']});
         const request = createExpressLikeRequest(token);
         const response = createExpressLikeResponse();
         const next = jest.fn();
@@ -87,7 +87,7 @@ describe('AuthorizationMiddleware', () => {
 
     it('the middleware leaves request.auth undefined and logs no warning for a Bearer token with a foreign audience', async (): Promise<void> => {
         const token: string = await authService.createToken({metadata: {username: 'alice', userId: 1}}, '1', 3600, [MCP_AUDIENCE]);
-        const middleware = AuthorizationMiddleware(authService);
+        const middleware = AuthorizationMiddleware(authService, {audience: ['web']});
         const request: any = createExpressLikeRequest(token);
         request.logger = {debug: jest.fn(), warning: jest.fn(), error: jest.fn()};
         const response = createExpressLikeResponse();
@@ -101,8 +101,8 @@ describe('AuthorizationMiddleware', () => {
     });
 
     it('the middleware still authenticates a Bearer web token as before', async (): Promise<void> => {
-        const token: string = await authService.createToken({metadata: {username: 'alice', userId: 1}}, '1', 3600);
-        const middleware = AuthorizationMiddleware(authService);
+        const token: string = await authService.createToken({metadata: {username: 'alice', userId: 1}}, '1', 3600, ['web']);
+        const middleware = AuthorizationMiddleware(authService, {audience: ['web']});
         const request: any = createExpressLikeRequest(token);
         request.logger = {debug: jest.fn(), warning: jest.fn(), error: jest.fn()};
         const response = createExpressLikeResponse();
@@ -117,8 +117,8 @@ describe('AuthorizationMiddleware', () => {
 
     it('expired token on HTTP request -> redirect to refresh endpoint', async (): Promise<void> => {
         // clockTolerance in verifyToken is 30s, so the token must be expired by more than that
-        const token: string = await authService.createToken({metadata: {username: 'alice', userId: 1}}, '1', -60);
-        const middleware = AuthorizationMiddleware(authService);
+        const token: string = await authService.createToken({metadata: {username: 'alice', userId: 1}}, '1', -60, ['web']);
+        const middleware = AuthorizationMiddleware(authService, {audience: ['web']});
         const request = createExpressLikeRequest(token);
         const response = createExpressLikeResponse();
         const next = jest.fn();
@@ -134,8 +134,8 @@ describe('AuthorizationMiddleware', () => {
 
     it('expired token on WebSocket upgrade -> next(), no throw (production crash regression)', async (): Promise<void> => {
         // clockTolerance in verifyToken is 30s, so the token must be expired by more than that
-        const token: string = await authService.createToken({metadata: {username: 'alice', userId: 1}}, '1', -60);
-        const middleware = AuthorizationMiddleware(authService);
+        const token: string = await authService.createToken({metadata: {username: 'alice', userId: 1}}, '1', -60, ['web']);
+        const middleware = AuthorizationMiddleware(authService, {audience: ['web']});
         const request = createUpgradeLikeRequest(token);
         const response = createUpgradeLikeResponse();
         const next = jest.fn();
@@ -149,8 +149,8 @@ describe('AuthorizationMiddleware', () => {
 
     it('invalid token (bad signature) -> next() without redirect', async (): Promise<void> => {
         const otherAuthService = new AuthService('HS256', 'other-secret', 'other-secret', ISSUER);
-        const token: string = await otherAuthService.createToken({metadata: {username: 'intruder'}}, '2', 3600);
-        const middleware = AuthorizationMiddleware(authService);
+        const token: string = await otherAuthService.createToken({metadata: {username: 'intruder'}}, '2', 3600, ['web']);
+        const middleware = AuthorizationMiddleware(authService, {audience: ['web']});
         const request = createExpressLikeRequest(token);
         const response = createExpressLikeResponse();
         const next = jest.fn();
@@ -190,7 +190,7 @@ describe('AuthorizationMiddleware with SessionService (refresh in the same reque
     }
 
     it('regression: access cookie gone (expired with the token) + refresh cookie -> logged in, no redirect', async (): Promise<void> => {
-        const middleware = AuthorizationMiddleware(authService, undefined, session as any);
+        const middleware = AuthorizationMiddleware(authService, {audience: ['web'], session: session as any});
         const request: any = cookieRequest();
         const response: any = cookieResponse();
         const next = jest.fn();
@@ -206,8 +206,8 @@ describe('AuthorizationMiddleware with SessionService (refresh in the same reque
     });
 
     it('expired access cookie + refresh cookie -> refreshed, no redirect', async (): Promise<void> => {
-        const expired: string = await authService.createToken({metadata: {username: 'alice', userId: 1}}, '1', -60);
-        const middleware = AuthorizationMiddleware(authService, undefined, session as any);
+        const expired: string = await authService.createToken({metadata: {username: 'alice', userId: 1}}, '1', -60, ['web']);
+        const middleware = AuthorizationMiddleware(authService, {audience: ['web'], session: session as any});
         const request: any = cookieRequest(expired);
         const response: any = cookieResponse();
         const next = jest.fn();
@@ -221,8 +221,8 @@ describe('AuthorizationMiddleware with SessionService (refresh in the same reque
     });
 
     it('valid access cookie -> no refresh', async (): Promise<void> => {
-        const token: string = await authService.createToken({metadata: {username: 'alice', userId: 1}}, '1', 3600);
-        const middleware = AuthorizationMiddleware(authService, undefined, session as any);
+        const token: string = await authService.createToken({metadata: {username: 'alice', userId: 1}}, '1', 3600, ['web']);
+        const middleware = AuthorizationMiddleware(authService, {audience: ['web'], session: session as any});
         const request: any = cookieRequest(token);
 
         await middleware(request, cookieResponse(), jest.fn());
@@ -232,10 +232,10 @@ describe('AuthorizationMiddleware with SessionService (refresh in the same reque
     });
 
     it('revoked access token (blacklist) -> refresh decides', async (): Promise<void> => {
-        const token: string = await authService.createToken({metadata: {username: 'alice', userId: 1}}, '1', 3600);
+        const token: string = await authService.createToken({metadata: {username: 'alice', userId: 1}}, '1', 3600, ['web']);
         const blacklist: any = {isRevoked: jest.fn().mockReturnValue(true)};
         session.refresh.mockResolvedValue(null);
-        const middleware = AuthorizationMiddleware(authService, blacklist, session as any);
+        const middleware = AuthorizationMiddleware(authService, {audience: ['web'], tokenBlacklist: blacklist, session: session as any});
         const request: any = cookieRequest(token);
         const next = jest.fn();
 
@@ -248,7 +248,7 @@ describe('AuthorizationMiddleware with SessionService (refresh in the same reque
 
     it('refresh refused -> anonymous, next() once', async (): Promise<void> => {
         session.refresh.mockResolvedValue(null);
-        const middleware = AuthorizationMiddleware(authService, undefined, session as any);
+        const middleware = AuthorizationMiddleware(authService, {audience: ['web'], session: session as any});
         const request: any = cookieRequest();
         const response: any = cookieResponse();
         const next = jest.fn();
@@ -262,7 +262,7 @@ describe('AuthorizationMiddleware with SessionService (refresh in the same reque
 
     it('refresh throws -> anonymous, error logged, next() once', async (): Promise<void> => {
         session.refresh.mockRejectedValue(new Error('boom'));
-        const middleware = AuthorizationMiddleware(authService, undefined, session as any);
+        const middleware = AuthorizationMiddleware(authService, {audience: ['web'], session: session as any});
         const request: any = cookieRequest();
         request.logger = {debug: jest.fn(), warning: jest.fn(), error: jest.fn()};
         const next = jest.fn();
@@ -275,8 +275,8 @@ describe('AuthorizationMiddleware with SessionService (refresh in the same reque
     });
 
     it('expired Bearer token -> no refresh (the client manages its own tokens)', async (): Promise<void> => {
-        const expired: string = await authService.createToken({metadata: {username: 'alice', userId: 1}}, '1', -60);
-        const middleware = AuthorizationMiddleware(authService, undefined, session as any);
+        const expired: string = await authService.createToken({metadata: {username: 'alice', userId: 1}}, '1', -60, ['web']);
+        const middleware = AuthorizationMiddleware(authService, {audience: ['web'], session: session as any});
         const request: any = cookieRequest();
         request.headers = {authorization: `Bearer ${expired}`};
 
@@ -287,7 +287,7 @@ describe('AuthorizationMiddleware with SessionService (refresh in the same reque
     });
 
     it('WebSocket upgrade (response without cookie()) -> no refresh, no throw', async (): Promise<void> => {
-        const middleware = AuthorizationMiddleware(authService, undefined, session as any);
+        const middleware = AuthorizationMiddleware(authService, {audience: ['web'], session: session as any});
         const request: any = createUpgradeLikeRequest();
         request.signedCookies = {refreshToken: 'refresh'};
         const next = jest.fn();

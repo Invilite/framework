@@ -3,9 +3,12 @@ import {ExtendedRequest} from "../../models/ExtendedRequest";
 import {NotFoundResponse} from "../../models/response/NotFoundResponse";
 import {RedirectResponse} from "../../models/response/RedirectResponse";
 
+export const RENDER_ROUTE_METADATA: string = 'RenderRoute';
+
 export function Render(templateName: string) {
     return function (target: object, propertyKey: string | symbol, descriptor: PropertyDescriptor) {
         const originalMethod = descriptor.value;
+        Reflect.defineMetadata(RENDER_ROUTE_METADATA, true, target, propertyKey);
 
         descriptor.value = async function(request: express.Request, response: express.Response, next: express.NextFunction): Promise<void> {
             // Flag the route as SSR before the controller method runs, so the terminal
