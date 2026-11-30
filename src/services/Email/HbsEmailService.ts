@@ -23,6 +23,7 @@ export default class HbsEmailService extends AbstractEmailService {
             text: html.replace(/<[^>]+>/g, ""),
             messageId,
             ...(options?.attachments?.length ? {attachments: options.attachments} : {}),
+            ...(options?.headers ? {headers: options.headers} : {}),
         });
 
         return messageId;

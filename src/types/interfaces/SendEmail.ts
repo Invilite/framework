@@ -9,6 +9,7 @@ export interface EmailAttachment {
 
 export interface SendEmailOptions {
     attachments?: EmailAttachment[];
+    headers?: Record<string, string>;
 }
 
 export default interface SendEmail {

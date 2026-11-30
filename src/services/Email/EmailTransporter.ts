@@ -16,6 +16,7 @@ export interface SendMailOptions {
     text?: string;
     messageId?: string;
     attachments?: {filename: string; contentType: string; content: string}[];
+    headers?: Record<string, string>;
 }
 
 export interface SendMailResult {
