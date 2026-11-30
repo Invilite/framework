@@ -372,11 +372,19 @@ Register of non-obvious behaviors in this framework: things that caused (or coul
 
 ---
 
-## E-mail
+## E-mail and push
 
 1. **Handlebars auto-escapes `{{ }}` but not `{{{ }}}` - in e-mail templates too.** `HbsEmailService` compiles templates with `Handlebars.compile`; a triple-stash around user-controlled data is an HTML injection in the mail body (and the plaintext fallback is derived from that HTML).
    *Tell:* `{{{` in any e-mail template rendering user content; pre-sanitized values passed through double braces.
    *Check:* user content only through `{{ }}`, or pre-sanitized before a triple-stash. `src/services/Email/HbsEmailService.ts`.
+
+2. **`invalid` is not a reason to delete a device token; only `unregistered` is.** `invalid` covers a bad payload, a wrong project and a token FCM rejects without saying it is dead, so removing tokens on it wipes every device after one payload bug or one misconfiguration. The sender never deletes anything; the application decides.
+   *Tell:* application code that deletes or deactivates a token on `PushOutcome` `'invalid'` or on any non-`delivered` outcome; a change in `FcmPushSender.outcomeFor` that maps a `4xx` to `unregistered` without the `UNREGISTERED` FCM error detail.
+   *Check:* `unregistered` is returned only when `error.details[]` carries `UNREGISTERED`; a `404` or `400` without it stays `invalid`. `src/services/Push/FcmPushSender.ts` (`outcomeFor`), `test/unit/FcmPushSender.test.ts`.
+
+3. **Neither the access token nor a device token may reach a log or a result `error`.** `SEC` FCM error messages and network failures can echo request data; the `Authorization` header and the signed JWT are bearer secrets.
+   *Tell:* a log call or `error` field built from a response body, an exception message or a request value without `scrub`; a new log line in `FcmPushSender` that prints `target.token`, the access token or the assertion.
+   *Check:* every string that leaves the sender goes through `scrub` (device token, access token, `Bearer ...` redacted, length capped) or is a fixed text; `test/unit/FcmPushSender.test.ts` asserts nothing secret in `error`. `src/services/Push/FcmPushSender.ts` (`scrub`, `requestAccessToken`).
 
 ---
 

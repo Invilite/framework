@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). During 0.x a new feature or a breaking change bumps the minor version, a fix bumps the patch.
 
+## [0.5.0] - 2026-11-30
+
+### Added
+
+- `SendEmailOptions.headers` (`Record<string, string>`, optional) and the same optional field on `SendMailOptions`: `HbsEmailService.send` passes the headers to the transporter and leaves the field out when absent, so an application can add `List-Unsubscribe` and `List-Unsubscribe-Post`.
+- Push sender: `services/Push/PushTypes` (`PushTarget`, `PushMessage`, `PushResult`, `PushOutcome`), the `PushSender` interface, `FcmServiceAccount.parse` and `FcmPushSender` for Firebase Cloud Messaging (HTTP v1, no new dependency). It returns one result per token (`delivered`, `unregistered`, `invalid`, `failed`), retries `429`, `5xx`, timeouts and network errors in memory with a pause shared by the whole sender, and never removes a token. See `docs/push.md`.
+
 ## [0.4.0] - 2026-11-29
 
 ### Added

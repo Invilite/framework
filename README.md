@@ -226,7 +226,7 @@ TranslationService.register({invalid_type: "Invalid value type.", too_small: "Va
 | `infrastructure/` | `Server/` (`WebServer`, `SocketServer`, `SocketRegistry`, middleware), `Database/` (`PgClient`, `PgTransaction`, `AdvisoryLock`), `Storage/` (SeaweedFS, S3, file), `Task/` (`AbstractTask`, `TaskWorker`, `ManagedTask`), `Service/` (`AbstractService`, `ServiceRegistry`), `Module/` (`ModuleRegistry`), `Queue/` (AMQP), `Cache/` (`LRUCache`, `RevalidatingCache`), `ServiceContainer`, `Filesystem/Domains`. |
 | `models/` | `AbstractModel`, `ExtendedRequest`, `AuthorizedRequest`, `ExtendedWebSocket`, `RefreshTokenModel`, response objects (`ApiResponse`, `JsonResponse`, `RedirectResponse`, `NotFoundResponse`). |
 | `repository/` | `AbstractRepository`, `PostgresRepository` (CRUD, row locks, change tracking). |
-| `services/` | `Session/` (`SessionService`, `SessionCookies`), `AuthService`, `TaskService`, `TranslationService`, `Email/` (`HbsEmailService`), `ErrorTracking/`, `ThreatDetection/` (`HttpThreatDetector`), `OAuth/` (`OAuthAuthorizationServer`), `OpenAi/`, `Ollama/`, `SeaweedService`, `Socket/` (`SocketPublisher`, `MemorySocketBroker`, `NatsSocketBroker`), `TokenBlacklistService`, `HeartbeatService`, `IndexNow/`, `amqp/`. |
+| `services/` | `Session/` (`SessionService`, `SessionCookies`), `AuthService`, `TaskService`, `TranslationService`, `Email/` (`HbsEmailService`), `ErrorTracking/`, `ThreatDetection/` (`HttpThreatDetector`), `OAuth/` (`OAuthAuthorizationServer`), `OpenAi/`, `Ollama/`, `SeaweedService`, `Socket/` (`SocketPublisher`, `MemorySocketBroker`, `NatsSocketBroker`), `TokenBlacklistService`, `HeartbeatService`, `IndexNow/`, `Push/` (`FcmPushSender`, `FcmServiceAccount`), `amqp/`. |
 | `types/` | Shared enums, interfaces and types (`HttpStatusCodes`, `Language`, `RouteDefinition`, `SocketBroker`, task/service/module types). |
 | `utils/` | Standalone helpers (`Env`, `DateTime`, `CronExpression`, `String`, `Url`, `ByteSize`, `Semaphore`, `RequestRateLimiter`, ...) plus `SecretPaths`, `SecretValues`. |
 | `validators/` | `AbstractValidator`. |
@@ -240,6 +240,7 @@ The package tarball carries only `README.md`, `CHANGELOG.md` and `LICENSE`, so t
 - [Domain modules](https://github.com/Invilite/framework/blob/master/docs/domain-modules.md)
 - [HTTP threat detector](https://github.com/Invilite/framework/blob/master/docs/http-threat-detector.md)
 - [OAuth authorization server](https://github.com/Invilite/framework/blob/master/docs/oauth.md)
+- [Push notifications](https://github.com/Invilite/framework/blob/master/docs/push.md)
 - [REVIEW.md](https://github.com/Invilite/framework/blob/master/REVIEW.md): traps for contributors
 - [CHANGELOG.md](CHANGELOG.md)
 
