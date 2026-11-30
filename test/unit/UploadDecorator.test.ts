@@ -3,7 +3,7 @@ import http from "http";
 import {AddressInfo} from "net";
 import express from "express";
 import FormData from "form-data";
-import {Upload, UploadOptions} from "../../src/decorators/WebServer/Upload";
+import {Upload, UploadArray, UploadOptions} from "../../src/decorators/WebServer/Upload";
 
 interface Invocation {
     controllerCalled: boolean;
@@ -22,9 +22,15 @@ function multipart(fieldName: string, content: Buffer): {body: Buffer; headers: 
     };
 }
 
+interface PayloadOptions {
+    requestId?: string;
+    headersSent?: boolean;
+}
+
 async function invokePayload(
     decorator: MethodDecorator,
     payload: {body: Buffer; headers: Record<string, string>},
+    options: PayloadOptions = {},
 ): Promise<Invocation> {
     let controllerCalled: boolean = false;
     const descriptor: any = {
@@ -39,11 +45,12 @@ async function invokePayload(
     request.headers = payload.headers;
     request.method = 'POST';
     request.url = '/upload';
+    request.requestId = options.requestId;
 
     let status: number | null = null;
     let body: any = null;
-    let headersSent: boolean = false;
-    let writableEnded: boolean = false;
+    let headersSent: boolean = options.headersSent === true;
+    let writableEnded: boolean = options.headersSent === true;
     const headers: Record<string, string> = {};
 
     const response: any = {
@@ -55,7 +62,8 @@ async function invokePayload(
             return this;
         },
         status(code: number): any { status = code; return this; },
-        json(payload: any): any { body = payload; headersSent = true; writableEnded = true; return this; },
+        end(data: Buffer): any { body = JSON.parse(data.toString('utf8')); headersSent = true; writableEnded = true; return this; },
+        json(value: any): any { body = value; headersSent = true; writableEnded = true; return this; },
     };
 
     await descriptor.value.call({}, request, response, jest.fn());
@@ -144,12 +152,19 @@ describe('Upload decorator', () => {
 
         expect(result.controllerCalled).toBe(false);
         expect(result.status).toBe(413);
-        expect(result.body.status.success).toBe(false);
+        expect(result.body.status).toEqual({success: false, code: 413});
+        expect(result.body.data).toBeNull();
+        expect(result.body.meta.apiVersion).toBe(1);
         expect(result.body.errors).toEqual([
-            expect.objectContaining({details: 'LIMIT_FILE_SIZE', message: expect.stringContaining('1 MB')}),
+            expect.objectContaining({
+                details: 'LIMIT_FILE_SIZE',
+                errorCode: 'payload_too_large',
+                message: expect.stringContaining('1 MB'),
+            }),
         ]);
         expect(result.body.errors[0].message).toBe('Plik przekracza maksymalny dozwolony rozmiar (1 MB).');
         expect(result.headers['cache-control']).toBe('private, no-store');
+        expect(result.headers['content-type']).toBe('application/json');
     });
 
     it('z opcjami: zbyt długa nazwa pola → 400 JSON z Cache-Control no-store', async (): Promise<void> => {
@@ -166,7 +181,58 @@ describe('Upload decorator', () => {
 
         expect(result.controllerCalled).toBe(false);
         expect(result.status).toBe(400);
-        expect(result.body.errors[0].details).toBe('LIMIT_FIELD_KEY');
+        expect(result.body.status).toEqual({success: false, code: 400});
+        expect(result.body.data).toBeNull();
+        expect(result.body.meta.apiVersion).toBe(1);
+        expect(result.body.errors).toEqual([
+            expect.objectContaining({
+                details: 'LIMIT_FIELD_KEY',
+                errorCode: 'bad_request',
+                message: 'Form field name is too long.',
+            }),
+        ]);
+        expect(result.headers['cache-control']).toBe('private, no-store');
+    });
+
+    it('przenosi requestId żądania do meta odpowiedzi odmowy', async (): Promise<void> => {
+        const result: Invocation = await invokePayload(
+            Upload('file', {maxFileSize: 1024 * 1024}),
+            multipart('file', Buffer.alloc(1024 * 1024 + 1, 1)),
+            {requestId: 'request-123'},
+        );
+
+        expect(result.status).toBe(413);
+        expect(result.body.meta).toEqual(expect.objectContaining({apiVersion: 1, requestId: 'request-123'}));
+    });
+
+    it('nie dotyka odpowiedzi, której nagłówki już poszły', async (): Promise<void> => {
+        const result: Invocation = await invokePayload(
+            Upload('file', {maxFileSize: 1024 * 1024}),
+            multipart('file', Buffer.alloc(1024 * 1024 + 1, 1)),
+            {headersSent: true},
+        );
+
+        expect(result.controllerCalled).toBe(false);
+        expect(result.status).toBeNull();
+        expect(result.body).toBeNull();
+    });
+
+    it('UploadArray: przekroczenie liczby plików → 413 ApiResponse z payload_too_large', async (): Promise<void> => {
+        const form: FormData = new FormData();
+        form.append('files', Buffer.from('first'), {filename: 'first.bin', contentType: 'application/octet-stream'});
+        form.append('files', Buffer.from('second'), {filename: 'second.bin', contentType: 'application/octet-stream'});
+
+        const result: Invocation = await invokePayload(UploadArray('files', 1), {
+            body: form.getBuffer(),
+            headers: {...form.getHeaders(), 'content-length': String(form.getLengthSync())},
+        });
+
+        expect(result.controllerCalled).toBe(false);
+        expect(result.status).toBe(413);
+        expect(result.body.status).toEqual({success: false, code: 413});
+        expect(result.body.errors).toEqual([
+            expect.objectContaining({details: expect.stringContaining('LIMIT_'), errorCode: 'payload_too_large'}),
+        ]);
         expect(result.headers['cache-control']).toBe('private, no-store');
     });
 

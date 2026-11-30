@@ -74,9 +74,13 @@ Register of non-obvious behaviors in this framework: things that caused (or coul
    *Tell:* `response.render(...)` with fewer than three arguments on an error/404 path; a stack line without a timestamp in the logs.
    *Check:* `renderErrorPage` keeps its callback (log + plain-text fallback); no other error-page render path appears without one. `src/infrastructure/Server/WebServer.ts` (`renderErrorPage`).
 
-8. **`@Upload` without options has no size limit.** The default multer instance is plain `memoryStorage`, so the whole multipart body lands in RAM. With options the decorator bounds the payload, decodes filenames as UTF-8, converts multer rejections into a JSON 413/400 response (self-responding, with its own `Cache-Control`), and skips the controller when the response already went out.
-   *Tell:* `@Upload('...')` with one argument on a new route; removal of the `headersSent || writableEnded` guard or of the rejection response's cache header.
-   *Check:* public upload routes pass `{maxFileSize}` (and `maxFieldSize` for large text fields, default 64 KiB); image decoding of user input has a pixel limit at the call site. `src/decorators/WebServer/Upload.ts`, `test/unit/UploadDecorator.test.ts`.
+8. **`@Upload` without options has no size limit.** The default multer instance is plain `memoryStorage`, so the whole multipart body lands in RAM. With options the decorator bounds the payload, decodes filenames as UTF-8, converts multer rejections into a framework `ApiResponse` 413/400 (self-responding, own `Cache-Control`; `status.code` = HTTP status, `errors[0].errorCode` `payload_too_large`/`bad_request`, `meta.requestId` read from the request), and skips the controller when the response already went out.
+   *Tell:* `@Upload('...')` with one argument on a new route; removal of the `headersSent || writableEnded` guard or of the rejection response's cache header; a rejection path that builds its own body instead of `ApiResponse`.
+   *Check:* public upload routes pass `{maxFileSize}` (and `maxFieldSize` for large text fields, default 64 KiB); image decoding of user input has a pixel limit at the call site; the request still reaches `respondWithMulterError`, otherwise `meta.requestId` is lost. `src/decorators/WebServer/Upload.ts`, `test/unit/UploadDecorator.test.ts`.
+
+9. **One file over `UploadArray`'s `maxCount` arrives as `LIMIT_UNEXPECTED_FILE`, not `LIMIT_FILE_COUNT`.** `mapMulterError` maps both to the same 413 envelope, so only a test written against the multer code itself notices; a per-code assertion there fails while the response is correct.
+   *Tell:* a test or consumer branching on `LIMIT_FILE_COUNT` for `UploadArray`, or a new case added to `mapMulterError` for a code multer never emits from `array()`.
+   *Check:* assert the envelope (`status.code`, `errors[0].errorCode`) rather than one multer code, or accept both codes. `src/decorators/WebServer/Upload.ts` (`mapMulterError`, `UploadArray`), `test/unit/UploadDecorator.test.ts`.
 
 ---
 

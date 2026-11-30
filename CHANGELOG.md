@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). During 0.x a new feature or a breaking change bumps the minor version, a fix bumps the patch.
 
+## [Unreleased]
+
+### Fixed
+
+- `@Upload` and `UploadArray` rejections answer with the framework `ApiResponse`: `status.code` is the HTTP status, `data` is `null`, `meta` carries `apiVersion` and the request id, and `errors[0]` is `{message, details: <multer code>, errorCode}` with `payload_too_large` for every 413 and `bad_request` for every 400. The old body (`{status: {success: false, code: 1}, errors: [...]}`) made an oversized upload unparseable for API clients that read error codes. Messages and `Cache-Control: private, no-store` are unchanged.
+
 ## [0.5.0] - 2026-11-30
 
 ### Added

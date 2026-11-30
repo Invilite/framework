@@ -1,6 +1,8 @@
 import express from "express";
 import multer, {Multer, MulterError, StorageEngine} from 'multer';
 import {ByteSize} from "../../utils/ByteSize";
+import ApiResponse from "../../models/response/ApiResponse";
+import {ExtendedRequest} from "../../models/ExtendedRequest";
 
 const storageEngine: StorageEngine = multer.memoryStorage();
 const upload: Multer = multer({ storage: storageEngine });
@@ -54,7 +56,7 @@ export function Upload(fieldName: string = 'file', options?: UploadOptions): Met
                 instance.single(fieldName)(request, response, (error: unknown): void => {
                     if (error) {
                         if (custom && error instanceof MulterError) {
-                            respondWithMulterError(response, error, maxFileSize);
+                            respondWithMulterError(request, response, error, maxFileSize);
                             return resolve();
                         }
 
@@ -112,17 +114,27 @@ function formatMegabytes(bytes: number): string {
     return ByteSize.format(bytes, {unit: 'MB', decimals: 1, integerWithoutDecimals: true});
 }
 
-/** Send a multer rejection as a JSON API error (once - a sent response is left alone). */
-function respondWithMulterError(response: express.Response, error: MulterError, maxFileSize?: number): void {
-    const mapped: { status: number; message: string } = mapMulterError(error, maxFileSize);
-    if (!response.headersSent) {
-        response.setHeader('Cache-Control', 'private, no-store');
-        response.status(mapped.status).json({
-            status: { success: false, code: 1 },
-            data: null,
-            errors: [{ message: mapped.message, details: error.code }],
-        });
+/** Send a multer rejection as a framework ApiResponse (once - a sent response is left alone). */
+function respondWithMulterError(request: express.Request, response: express.Response, error: MulterError, maxFileSize?: number): void {
+    if (response.headersSent) {
+        return;
     }
+
+    const mapped: { status: number; message: string } = mapMulterError(error, maxFileSize);
+    const requestId: string | undefined = (request as ExtendedRequest).requestId;
+    const apiResponse: ApiResponse = new ApiResponse(1, requestId);
+    apiResponse.addError({
+        message: mapped.message,
+        details: error.code,
+        errorCode: mapped.status === 413 ? 'payload_too_large' : 'bad_request',
+    }).setSuccess(false).setStatusCode(mapped.status);
+
+    response.setHeader('Cache-Control', 'private, no-store');
+    const headers: {[name: string]: number | string | ReadonlyArray<string>} = apiResponse.getHeaders();
+    for (const headerName in headers) {
+        response.setHeader(headerName, headers[headerName]);
+    }
+    response.status(mapped.status).end(apiResponse.getData(), 'utf-8');
 }
 
 /**
@@ -136,8 +148,9 @@ function respondWithMulterError(response: express.Response, error: MulterError, 
  * the in-memory storage engine and mitigate abusive payloads.
  *
  * Multer rejections (oversized file, too many files, ...) are converted into a
- * JSON error response `{ status: { success:false, code:1 }, errors:[...] }`
- * with an appropriate HTTP code (400/413) so API clients can parse them.
+ * framework `ApiResponse` with an appropriate HTTP code (400/413) and
+ * `errors[0].errorCode` (`bad_request` / `payload_too_large`) so API clients can
+ * parse them like any other API error.
  */
 export function UploadArray(fieldName: string = 'files', maxCount: number = 20): MethodDecorator {
     return function (target: object, propertyKey: string | symbol, descriptor: PropertyDescriptor) {
@@ -162,7 +175,7 @@ export function UploadArray(fieldName: string = 'files', maxCount: number = 20):
                         // Convert multer errors into a JSON API response directly so the
                         // client receives a parseable body instead of a text 500.
                         if (error instanceof MulterError) {
-                            respondWithMulterError(response, error, ARRAY_MAX_FILE_SIZE_BYTES);
+                            respondWithMulterError(request, response, error, ARRAY_MAX_FILE_SIZE_BYTES);
                             return resolve();
                         }
 
