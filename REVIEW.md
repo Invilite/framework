@@ -350,6 +350,10 @@ Register of non-obvious behaviors in this framework: things that caused (or coul
     *Tell:* a revocation path that calls `ws.close(4401)` directly; removal of `pause()` or of the terminate timer.
     *Check:* `test/unit/SocketServerRevocation.test.ts` ("stops reading frames of a revoked socket at once"). `src/infrastructure/Server/SocketServer.ts` (`closeRevokedSocket`).
 
+18. **Broker subjects carry no endpoint path, so one publish reaches every endpoint.** Channel events go to `<prefix>.<type>.<key>` and `toUser` to `<prefix>.user.<id>`, and every hub subscribes to both, so an account connected to a site and a mobile endpoint gets the event on both; a channel type is therefore unique across endpoints and `SocketRegistry.build` stops the start when two classes use one type on different endpoints. `@SocketEndpoint(path, {browserClient: false})` hides `GET <path>/session` and `<path>/client/:file` only; it does not filter events.
+    *Tell:* a second `@SocketEndpoint` in the application; two `@SocketChannel` classes sharing a type; a publish expected to reach one endpoint only; a route or gateway test that assumes the client paths exist on every endpoint.
+    *Check:* each endpoint owns its channel types (or the application publishes a type registered by one endpoint only); consumers tolerate delivery on every endpoint; `test/unit/WebServerSocketScan.test.ts` ("refuses one channel type on two endpoints", "serves the session and the client scripts only for an endpoint that keeps the browser client"). `src/infrastructure/Server/SocketRegistry.ts` (`build`, `buildChannel`, `serve`), `src/infrastructure/Server/socket/SocketHub.ts`.
+
 ---
 
 ## Storage

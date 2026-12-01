@@ -23,6 +23,10 @@ class SiteSocket extends AbstractSocketEndpoint {
     }
 }
 
+@SocketEndpoint('/internal', {browserClient: false})
+class InternalSocket extends SiteSocket {
+}
+
 @SocketChannel('ticket')
 class TicketChannel extends AbstractSocketController {
     public join(_context: SocketContext): boolean {
@@ -70,7 +74,8 @@ describe("socket decorators", () => {
     });
 
     it("record the endpoint, the channels and the messages of each class", () => {
-        expect(readSocketEndpoint(SiteSocket)).toEqual({path: '/socket'});
+        expect(readSocketEndpoint(SiteSocket)).toEqual({path: '/socket', browserClient: true});
+        expect(readSocketEndpoint(InternalSocket)).toEqual({path: '/internal', browserClient: false});
         expect(readSocketEndpoint(TicketChannel)).toBeNull();
         expect(readSocketChannel(TicketChannel)).toEqual({type: 'ticket', lossy: false, endpoint: null, presence: false});
         expect(readSocketChannel(RoomChannel)).toEqual({type: 'room', lossy: true, endpoint: '/admin', presence: false});

@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `@SocketEndpoint(path, {browserClient})`: `false` stops that endpoint from serving `GET <path>/session` and `GET <path>/client/:file`, so both answer like an unknown route; the default `true` keeps the browser client. `readSocketEndpoint` returns `browserClient` in the definition.
+
+### Changed
+
+- A channel type belongs to one endpoint. Two `@SocketChannel` classes with the same type on different endpoints stop the start, naming the class and both paths; before, the check covered presence channels only, so both endpoints received the same broker subject. Two channels of one type on the same endpoint are refused as before.
+
 ### Fixed
 
 - `@Upload` and `UploadArray` rejections answer with the framework `ApiResponse`: `status.code` is the HTTP status, `data` is `null`, `meta` carries `apiVersion` and the request id, and `errors[0]` is `{message, details: <multer code>, errorCode}` with `payload_too_large` for every 413 and `bad_request` for every 400. The old body (`{status: {success: false, code: 1}, errors: [...]}`) made an oversized upload unparseable for API clients that read error codes. Messages and `Cache-Control: private, no-store` are unchanged.

@@ -38,6 +38,7 @@ interface Endpoint {
     path: string;
     instance: AbstractSocketEndpoint;
     hub: SocketHub;
+    browserClient: boolean;
 }
 
 interface ClientFile {
@@ -75,7 +76,7 @@ export class SocketRegistry {
     private readonly scanned: ScannedClass[] = [];
     private readonly endpoints: Map<string, Endpoint> = new Map<string, Endpoint>();
     private readonly socketServers: SocketServer[] = [];
-    private readonly presenceTypes: Map<string, string> = new Map<string, string>();
+    private readonly channelTypes: Map<string, string> = new Map<string, string>();
     private presence: SocketPresence | null = null;
     private clientFiles: Map<string, ClientFile> | null = null;
 
@@ -102,7 +103,7 @@ export class SocketRegistry {
         for (const scanned of endpointClasses) {
             this.buildEndpoint(scanned, context);
         }
-        if (endpointClasses.length > 0) {
+        if (endpointClasses.some((scanned: ScannedClass): boolean => (readSocketEndpoint(scanned.target) as SocketEndpointDefinition).browserClient)) {
             // At the start, so a build that left the scripts out stops here instead of failing the first page.
             this.loadClientFiles();
         }
@@ -184,7 +185,7 @@ export class SocketRegistry {
             presence: options.presence,
             disconnect: (connection: SocketConnection): void | Promise<void> => instance.disconnect?.(connection),
         });
-        this.endpoints.set(definition.path, {path: definition.path, instance, hub});
+        this.endpoints.set(definition.path, {path: definition.path, instance, hub, browserClient: definition.browserClient});
     }
 
     private buildChannel(scanned: ScannedClass, context: SocketRegistryContext): void {
@@ -208,9 +209,9 @@ export class SocketRegistry {
         const presence: SocketPresence | undefined = context.options?.presence;
         if (channel.presence) {
             this.ensure(presence !== undefined, scanned, 'a presence channel needs WebServerOptions.socket.presence');
-            const claimedBy: string | undefined = this.presenceTypes.get(channel.type);
-            this.ensure(claimedBy === undefined || claimedBy === endpoint.path, scanned, `presence channel type "${channel.type}" is already used on "${claimedBy}"`);
         }
+        const claimedBy: string | undefined = this.channelTypes.get(channel.type);
+        this.ensure(claimedBy === undefined || claimedBy === endpoint.path, scanned, `channel type "${channel.type}" is already used on "${claimedBy}" and "${endpoint.path}"`);
 
         try {
             endpoint.hub.register(channel.type, {
@@ -223,19 +224,19 @@ export class SocketRegistry {
         } catch (error) {
             this.ensure(false, scanned, (error as Error).message);
         }
+        this.channelTypes.set(channel.type, endpoint.path);
 
         if (channel.presence) {
-            this.registerPresence(scanned, channel.type, endpoint, presence as SocketPresence, instance);
+            this.registerPresence(scanned, channel.type, presence as SocketPresence, instance);
         }
     }
 
-    private registerPresence(scanned: ScannedClass, type: string, endpoint: Endpoint, presence: SocketPresence, instance: AbstractSocketController): void {
+    private registerPresence(scanned: ScannedClass, type: string, presence: SocketPresence, instance: AbstractSocketController): void {
         try {
             presence.register(type, (channel: string, change: SocketPresenceChange): void | Promise<void> => instance.presenceChanged?.(channel, change));
         } catch (error) {
             this.ensure(false, scanned, (error as Error).message);
         }
-        this.presenceTypes.set(type, endpoint.path);
         this.presence = presence;
     }
 
@@ -279,21 +280,23 @@ export class SocketRegistry {
             this.presence.start(context.logger);
         }
 
-        context.express.get(`${endpoint.path}/session`, (_request: express.Request, response: express.Response): void => {
-            response.setHeader('Cache-Control', 'private, no-store');
-            const userId: unknown = response.locals.userId;
-            response.status(200).json({user: typeof userId === 'number' ? userId : null});
-        });
-        context.express.get(`${endpoint.path}/client/:file`, (request: express.Request, response: express.Response, next: express.NextFunction): void => {
-            const file: ClientFile | undefined = this.loadClientFiles().get(String(request.params.file));
-            if (file === undefined) {
-                next();
-                return;
-            }
-            response.setHeader('Content-Type', 'text/javascript; charset=utf-8');
-            response.setHeader('Cache-Control', request.query.v === file.version ? 'public, max-age=31536000, immutable' : 'no-cache');
-            response.status(200).send(file.content);
-        });
+        if (endpoint.browserClient) {
+            context.express.get(`${endpoint.path}/session`, (_request: express.Request, response: express.Response): void => {
+                response.setHeader('Cache-Control', 'private, no-store');
+                const userId: unknown = response.locals.userId;
+                response.status(200).json({user: typeof userId === 'number' ? userId : null});
+            });
+            context.express.get(`${endpoint.path}/client/:file`, (request: express.Request, response: express.Response, next: express.NextFunction): void => {
+                const file: ClientFile | undefined = this.loadClientFiles().get(String(request.params.file));
+                if (file === undefined) {
+                    next();
+                    return;
+                }
+                response.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+                response.setHeader('Cache-Control', request.query.v === file.version ? 'public, max-age=31536000, immutable' : 'no-cache');
+                response.status(200).send(file.content);
+            });
+        }
     }
 
     private async connect(endpoint: Endpoint, request: http.IncomingMessage): Promise<SocketUpgradeDecision> {

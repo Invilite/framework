@@ -27,7 +27,7 @@ export class AppSocketEndpoint extends AbstractSocketEndpoint<AppConnectionAttri
 - `connect` runs before the upgrade, after the authentication middleware (`request.auth` as over HTTP). It returns the connection attributes (frozen, available in channels as `context.connection.attributes`) or `null`, which refuses the connection with 403.
 - `@RequiresAuth()` on `connect`: a guest gets 401; `@RequiresAuth(roles)`: anyone without the roles gets 404.
 - `disconnect` (optional): once after the connection is gone, after `leave` of all its channels, including those whose `join` was still in flight.
-- The framework serves `GET <path>/session` (`{"user": id|null}`, never cached) and `GET <path>/client/<script>.js` with the browser client. Whatever gateway stands in front of the application must pass both paths through.
+- The framework serves `GET <path>/session` (`{"user": id|null}`, never cached) and `GET <path>/client/<script>.js` with the browser client. `@SocketEndpoint(path, {browserClient: false})` turns both off for that endpoint and they answer like any unknown route; use it for an endpoint only native clients reach. Whatever gateway stands in front of the application must pass both paths through when they are served.
 
 ## 2. Channel controller
 
@@ -52,7 +52,7 @@ export class OrderSocketController extends AbstractSocketController<AppConnectio
 }
 ```
 
-- `@SocketChannel(type, {lossy?, presence?, endpoint?})`: the type matches `[a-z]{1,32}` and must not be `user`; `lossy` marks channels whose events may be skipped for a slow client (chat, counters; never notifications); `presence` tracks the accounts in channels of this type (section 4); `endpoint` names the endpoint path, needed only when there is more than one endpoint. Like every controller, the class receives the `ServiceContainer` as its first controller parameter (`this.serviceContainer`).
+- `@SocketChannel(type, {lossy?, presence?, endpoint?})`: the type matches `[a-z]{1,32}` and must not be `user`; a type belongs to one endpoint only, so two classes with the same type on different endpoints stop the start; `lossy` marks channels whose events may be skipped for a slow client (chat, counters; never notifications); `presence` tracks the accounts in channels of this type (section 4); `endpoint` names the endpoint path, needed only when there is more than one endpoint. Like every controller, the class receives the `ServiceContainer` as its first controller parameter (`this.serviceContainer`).
 - `join` runs on every subscription (also after a reconnect): `true` subscribes, `false` refuses with `forbidden`, a thrown `SocketRefusalError` refuses with its code.
 - `leave` (optional): exactly once after every `join` that returned `true` (unsubscribe, disconnect, server close), always after the `@SocketMessage` method that was still running finishes. Messages queued for a subscription that was left get `not_subscribed`.
 - `context`: `connection` (`id`, `userId`, `attributes`), `channel` (`order:42`), `key` (`42`), and `state`, a mutable object of one connection in one channel, empty at `join`, gone after `leave`. One controller instance serves every connection, so per-connection state never goes into class fields.
@@ -117,7 +117,7 @@ const accounts: number[] = await presence.members('room:42');
 - `enter(channel, userId)` and `exit(channel, userId)` (called by the hub) throw synchronously on such a channel, and on an account id that is not a positive safe integer.
 - `presenceChanged(channel, change)` (optional, on the channel controller) gets `SocketPresenceChange = {joined: number[]; left: number[]}`. An exception, or a rejected promise, is logged. The account ids are for the server: `publicKeys` in the example stands for the application's own mapping to what it may show about an account; publishing only a count is the other safe choice.
 - `joined` is called when an account enters a channel it was in nowhere in the cluster; `left` when it is gone everywhere, after the grace period. A second tab, a second instance, a page reload and a reconnect to another instance within `graceMs` call nothing.
-- A start error: a `presence: true` channel without `options.socket.presence`, or one presence channel type on two endpoints.
+- A start error: a `presence: true` channel without `options.socket.presence`; a channel type on two endpoints (section 2).
 
 `presenceChanged` runs once per cluster, on the instance that decided the change, so a client connected to another instance learns about it only if the controller publishes through `SocketPublisher` (or writes shared storage). Work done there on local state or local sockets reaches only the clients of that instance.
 
@@ -169,7 +169,7 @@ The client subscribes to the bare `user`; the server maps it to the connection's
 
 Protocol mistakes get `bad_frame`, `bad_channel`, `unknown_channel`, `too_many_channels` and `rate_limited`.
 
-A mistake in the socket classes at start (no `socket` in the options, an invalid type, two channels of one type, a channel without an endpoint, a wrong base class) stops the start: the `WebServer` constructor throws, naming the class.
+A mistake in the socket classes at start (no `socket` in the options, an invalid type, two channels of one type, one channel type on two endpoints, a channel without an endpoint, a wrong base class) stops the start: the `WebServer` constructor throws, naming the class.
 
 ## 7. Options and limits
 

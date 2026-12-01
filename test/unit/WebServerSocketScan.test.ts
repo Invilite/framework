@@ -2,6 +2,7 @@ import http from "http";
 import path from "path";
 import express from "express";
 import {IncomingMessage} from "http";
+import {AddressInfo} from "net";
 import {Logger} from "@invilite/logger";
 import WebServer from "../../src/infrastructure/Server/WebServer";
 import {SocketRegistry, SocketRegistryContext} from "../../src/infrastructure/Server/SocketRegistry";
@@ -29,6 +30,14 @@ class SameEndpoint extends Endpoint {
 
 @SocketEndpoint('/other')
 class OtherEndpoint extends Endpoint {
+}
+
+@SocketEndpoint('/visible', {browserClient: true})
+class VisibleEndpoint extends Endpoint {
+}
+
+@SocketEndpoint('/hidden', {browserClient: false})
+class HiddenEndpoint extends Endpoint {
 }
 
 @SocketEndpoint('no-slash')
@@ -60,6 +69,14 @@ class Room extends AbstractSocketController {
 
 @SocketChannel('room')
 class SecondRoom extends Room {
+}
+
+@SocketChannel('shared', {endpoint: '/socket'})
+class SharedRoom extends Room {
+}
+
+@SocketChannel('shared', {endpoint: '/other'})
+class OtherSharedRoom extends Room {
 }
 
 @SocketChannel('room', {endpoint: '/nowhere'})
@@ -157,6 +174,36 @@ function build(classes: (abstract new (...parameters: never[]) => object)[], wit
     registry.close();
 }
 
+interface StartedRoutes {
+    origin: string;
+    close: () => Promise<void>;
+}
+
+async function startRoutes(classes: (abstract new (...parameters: never[]) => object)[]): Promise<StartedRoutes> {
+    const base: SocketRegistryContext = context();
+    const server: http.Server = http.createServer(base.express);
+    const registry: SocketRegistry = new SocketRegistry();
+    for (const target of classes) {
+        registry.collect(target, target.name, `${target.name}.ts`);
+    }
+    registry.build({...base, server});
+    await new Promise<void>((resolve: () => void): void => {
+        server.listen(0, '127.0.0.1', resolve);
+    });
+    const port: number = (server.address() as AddressInfo).port;
+
+    return {
+        origin: `http://127.0.0.1:${port}`,
+        close: async (): Promise<void> => {
+            registry.close();
+            server.closeAllConnections();
+            await new Promise<void>((resolve: () => void): void => {
+                server.close((): void => resolve());
+            });
+        },
+    };
+}
+
 describe("socket classes found by the WebServer scan", () => {
     beforeAll(() => {
         process.env.COOKIE_SECRET = process.env.COOKIE_SECRET ?? 'test-cookie-secret';
@@ -179,6 +226,7 @@ describe("socket classes found by the WebServer scan", () => {
         ['a channel without an endpoint', [Room], true, /needs a @SocketEndpoint/],
         ['a channel among several endpoints without naming one', [Endpoint, OtherEndpoint, Room], true, /must name its endpoint/],
         ['two channels of one type', [Endpoint, Room, SecondRoom], true, /SecondRoom.*already registered/],
+        ['one channel type on two endpoints', [Endpoint, OtherEndpoint, SharedRoom, OtherSharedRoom], true, /OtherSharedRoom.*channel type "shared" is already used on "\/socket" and "\/other"/],
         ['the personal channel type', [Endpoint, PersonalRoom], true, /invalid channel type "user"/],
         ['a type outside the protocol', [Endpoint, UpperRoom], true, /invalid channel type "Room"/],
         ['a channel without its base class', [Endpoint, PlainChannel], true, /must extend AbstractSocketController/],
@@ -192,6 +240,22 @@ describe("socket classes found by the WebServer scan", () => {
     it("refuses an endpoint on a path a @WebSocketListener already serves", () => {
         expect(() => build([Endpoint], true, ['/socket'])).toThrow(/already a @WebSocketListener path/);
         expect(() => build([Endpoint], true, ['/other'])).not.toThrow();
+    });
+
+    it("serves the session and the client scripts only for an endpoint that keeps the browser client", async () => {
+        const routes: StartedRoutes = await startRoutes([Endpoint, VisibleEndpoint, HiddenEndpoint]);
+        try {
+            const session: globalThis.Response = await fetch(`${routes.origin}/socket/session`);
+            expect(session.status).toBe(200);
+            expect(await session.json()).toEqual({user: null});
+            expect((await fetch(`${routes.origin}/socket/client/websocket-events.js`)).status).toBe(200);
+            expect((await fetch(`${routes.origin}/visible/session`)).status).toBe(200);
+            expect((await fetch(`${routes.origin}/visible/client/websocket-events.js`)).status).toBe(200);
+            expect((await fetch(`${routes.origin}/hidden/session`)).status).toBe(404);
+            expect((await fetch(`${routes.origin}/hidden/client/websocket-events.js`)).status).toBe(404);
+        } finally {
+            await routes.close();
+        }
     });
 
     it("stops the start for a presence channel without options.socket.presence", () => {
