@@ -8,10 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `RequestRateLimiter`: options `{pruneIntervalMs, maxKeys}` as the fourth constructor argument (a `maxKeys` that is not an integer of at least 1, or a negative `pruneIntervalMs`, throws `RangeError`), and `allows(key)` (whether one more hit fits, without recording it), `reserve(key)` (records one hit and returns its time, `null` when the key is full), `release(key, timestamp)` (gives back that one hit), `reset(key)` and `retryAfterMs(key)` (`0` while a hit fits, otherwise the time until the hit that makes room leaves the window; infinite when `limit` is 0). With `maxKeys`, a new key over the cap evicts the oldest inserted keys, at constant cost per request; keys whose hits all left the window go at the periodic pruning. Without it the number of keys is not capped.
 - `@SocketEndpoint(path, {browserClient})`: `false` stops that endpoint from serving `GET <path>/session` and `GET <path>/client/:file`, so both answer like an unknown route; the default `true` keeps the browser client. `readSocketEndpoint` returns `browserClient` in the definition.
 
 ### Changed
 
+- `RequestRateLimiter.consume` and `reserve` call `prune` on their own once `pruneIntervalMs` (default 60 s) has passed since the first use or the last pruning, so a long-lived limiter no longer needs its own timer or counter to bound memory; a clock that goes back restarts that interval. Calling `prune` directly still works. The constructor no longer reads the clock, and a new key whose first hit is refused is no longer stored.
 - A channel type belongs to one endpoint. Two `@SocketChannel` classes with the same type on different endpoints stop the start, naming the class and both paths; before, the check covered presence channels only, so both endpoints received the same broker subject. Two channels of one type on the same endpoint are refused as before.
 
 ### Fixed
