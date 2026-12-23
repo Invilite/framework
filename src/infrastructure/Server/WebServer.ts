@@ -296,7 +296,7 @@ export default class WebServer {
                     this.logger.trace(`Loading controller "${className}" ...`);
                     const baseUrl = Reflect.getMetadata('BaseUrl', module[className]) || "";
                     const registeredRoutes: RouteDefinition[] = Reflect.getMetadata('Routes', module[className]) ?? [];
-                    const registeredWSHandlers: {path: string; function: string}[] = Reflect.getMetadata('WebSocketHandlers', module[className]) ?? [];
+                    const registeredWSHandlers: {path: string; function: string; maxPayload?: number}[] = Reflect.getMetadata('WebSocketHandlers', module[className]) ?? [];
 
                     if (!Array.isArray(registeredRoutes) || (registeredRoutes.length === 0 && registeredWSHandlers.length === 0)) {
                         this.logger.warning(`Controller "${className}" has no routes to register thus can't be loaded`);
@@ -313,6 +313,7 @@ export default class WebServer {
                             clientAddress: this.upgradeClientAddress,
                             audience: this.audience,
                             bearerZones: this.bearerZones,
+                            maxPayload: handler.maxPayload,
                         });
                         webSocketServer.on('connection', unguardedMethod(controller, handler.function).bind(controller));
                         this.socketServers.add(webSocketServer);

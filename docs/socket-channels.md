@@ -4,7 +4,7 @@ One socket per browser, with `type:key` channels inside (for example `order:42`)
 
 - Sources: `src/controllers/AbstractSocketEndpoint.ts`, `src/controllers/AbstractSocketController.ts`, `src/decorators/WebServer/{SocketEndpoint,SocketChannel,SocketMessage,RequiresAuth}.ts`, `src/infrastructure/Server/{SocketRegistry,SocketServer}.ts`, `src/infrastructure/Server/socket/` (`SocketHub`, `SocketProtocol`), `src/services/Socket/` (`SocketPublisher`, `SocketPresence`, `NatsSocketBroker`, `MemorySocketBroker`), `src/client/socket/`
 - Implementation traps: `REVIEW.md`
-- A raw socket with your own protocol is still available through `@WebSocketListener(path)`, imported directly from `@invilite/framework/decorators/WebServer/WebSocketListener` (the `decorators/WebServer` index does not re-export it): the method receives `(ws, request)`.
+- A raw socket with your own protocol is still available through `@WebSocketListener(path, {maxPayload})` (`maxPayload` in bytes is optional, the `ws` default is 100 MiB), imported directly from `@invilite/framework/decorators/WebServer/WebSocketListener` (the `decorators/WebServer` index does not re-export it): the method receives `(ws, request)`.
 
 ## 1. Entry point
 

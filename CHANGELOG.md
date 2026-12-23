@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `@WebSocketListener(path, {maxPayload})`: the largest frame in bytes the socket accepts; a larger one closes the connection with 1009. Without it the `ws` default (100 MiB) still applies.
 - `ImageMetadata.readExif` reads WebP (the `EXIF` and `XMP ` chunks) instead of throwing "Unknown file format".
 - `ImageMetadata.readExif` returns the text of PNG `zTXt` and `iTXt` chunks under their keyword (compressed text up to 1 MiB per chunk, at most 16 compressed chunks per file) and the JPEG comment segment under `Comment`; a key that is already set is never overwritten.
 - `ImageMetadata.readExif` sets `C2PA` to `{digitalSourceTypes: string[], claimGenerator: string | null}` when a JPEG, PNG or WebP file carries a C2PA manifest. The manifest signature is not verified.
