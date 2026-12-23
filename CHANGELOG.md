@@ -17,6 +17,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `ImageMetadata.readExif` returns `userComment` as text decoded by its character code instead of the raw bytes; an empty comment leaves the key out.
 
+### Fixed
+
+- `HeartbeatService` recovers after a broker restart. The heartbeat bucket lives in broker memory, so a restart removes it while the service kept the old handle: every `beat` failed before the heartbeat was published and all keys looked dead until the process restarted. `beat` now publishes first, and any failed operation on the bucket drops the handle, so the next one opens a new bucket.
+
 ## [0.5.1] - 2026-12-01
 
 ### Added

@@ -20,13 +20,15 @@ export default class HeartbeatService {
             alive: true,
         }));
 
-        await (await this.getStatus()).put(`${this.namespace}.${key}`, payload);
-
         this.nats.publish(`heartbeat.${this.namespace}.${key}`, payload);
+
+        await this.withStatus((status: KV): Promise<number> => status.put(`${this.namespace}.${key}`, payload));
     }
 
     public async isAlive(key: string): Promise<boolean> {
-        const response: KvEntry | null = await (await this.getStatus()).get(`${this.namespace}.${key}`);
+        const response: KvEntry | null = await this.withStatus(
+            (status: KV): Promise<KvEntry | null> => status.get(`${this.namespace}.${key}`),
+        );
 
         if (!response) {
             return false;
@@ -38,9 +40,24 @@ export default class HeartbeatService {
     }
 
     public async trackAll(): Promise<HeartbeatTracker> {
-        const tracker: HeartbeatTracker = new HeartbeatTracker(this.nats, await this.getStatus(), this.namespace);
-        await tracker.start();
-        return tracker;
+        return this.withStatus(async (status: KV): Promise<HeartbeatTracker> => {
+            const tracker: HeartbeatTracker = new HeartbeatTracker(this.nats, status, this.namespace);
+            await tracker.start();
+            return tracker;
+        });
+    }
+
+    private async withStatus<Result>(operation: (status: KV) => Promise<Result>): Promise<Result> {
+        const pending: Promise<KV> = this.getStatus();
+        const status: KV = await pending;
+        try {
+            return await operation(status);
+        } catch (error) {
+            if (this.status === pending) {
+                this.status = null;
+            }
+            throw error;
+        }
     }
 
     private getStatus(): Promise<KV> {

@@ -61,6 +61,21 @@ describe('HeartbeatService', () => {
         expect(kv.put).toHaveBeenCalledWith('ns.a', expect.any(Uint8Array));
     });
 
+    it('announces a beat even when the KV bucket is gone, and opens a new bucket for the next one', async (): Promise<void> => {
+        const lost: FakeKv = fakeKv();
+        const lostError: Error = new Error('503');
+        lost.put.mockRejectedValue(lostError);
+        const recreated: FakeKv = fakeKv();
+        const nats: FakeNats = buildNats(jest.fn().mockResolvedValueOnce(lost).mockResolvedValueOnce(recreated));
+        const service: HeartbeatService = buildService(nats);
+
+        await expect(service.beat('a')).rejects.toBe(lostError);
+        expect(nats.publish).toHaveBeenCalledWith('heartbeat.ns.a', expect.any(Uint8Array));
+
+        await expect(service.beat('a')).resolves.toBeUndefined();
+        expect(recreated.put).toHaveBeenCalledWith('ns.a', expect.any(Uint8Array));
+    });
+
     it('ignores malformed heartbeat messages in the watch callback', async (): Promise<void> => {
         const kv: FakeKv = fakeKv();
         const nats: FakeNats = buildNats(jest.fn().mockResolvedValue(kv));
