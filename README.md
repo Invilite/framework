@@ -25,7 +25,7 @@ Optional peers, install only the ones whose modules you use:
 | `amqplib` | `infrastructure/Queue` (`AmqpConnection`), `services/amqp`, `decorators/Queue` (loaded lazily; no `@types/amqplib` needed, `AmqpTypes` declares the used surface) |
 | `aws4fetch` | `infrastructure/Storage/S3Client`, `infrastructure/Storage/S3Storage` |
 
-The `utils` index does not re-export `ImageMetadata`, so `@invilite/framework/utils` never needs `sharp` or `exifr`.
+The `utils` index does not re-export `ImageMetadata`, so `@invilite/framework/utils` never needs `sharp` or `exifr`. Besides the EXIF tags, `ImageMetadata.readExif` can return PNG text keywords, `Comment` (JPEG comment), `userComment` as text and `C2PA` (an unverified content credentials summary).
 
 Type packages: the public `.d.ts` files reference `express`, `pg` and `jsonwebtoken`, so install `@types/express`, `@types/pg` and `@types/jsonwebtoken` (plus `@types/node`) for the code you compile against them. `handlebars`, `nats`, `zod` and `@sentry/node` ship their own types; `@types/ws`, `@types/compression` and `@types/serve-static` come with the framework as regular dependencies.
 

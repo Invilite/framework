@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). During 0.x a new feature or a breaking change bumps the minor version, a fix bumps the patch.
 
+## [0.6.0] - Unreleased
+
+### Added
+
+- `ImageMetadata.readExif` reads WebP (the `EXIF` and `XMP ` chunks) instead of throwing "Unknown file format".
+- `ImageMetadata.readExif` returns the text of PNG `zTXt` and `iTXt` chunks under their keyword (compressed text up to 1 MiB per chunk, at most 16 compressed chunks per file) and the JPEG comment segment under `Comment`; a key that is already set is never overwritten.
+- `ImageMetadata.readExif` sets `C2PA` to `{digitalSourceTypes: string[], claimGenerator: string | null}` when a JPEG, PNG or WebP file carries a C2PA manifest. The manifest signature is not verified.
+- `utils/ImageEmbeddedData`: `ImageEmbeddedData.read` and `ImageEmbeddedData.decodeUserComment`, the block walker behind the three points above.
+
+### Changed
+
+- `ImageMetadata.readExif` returns `userComment` as text decoded by its character code instead of the raw bytes; an empty comment leaves the key out.
+
 ## [0.5.1] - 2026-12-01
 
 ### Added

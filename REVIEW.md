@@ -534,6 +534,18 @@ Register of non-obvious behaviors in this framework: things that caused (or coul
     *Tell:* a new `PROP:${value}` where `value` is caller- or user-supplied; escaping applied only to `SUMMARY`/`DESCRIPTION`/`LOCATION`.
     *Check:* control characters throw and `javascript:`/`ftp:` URLs are rejected; `test/unit/ICalendar.test.ts` covers both. `src/utils/ICalendar.ts` (`assertSafeValue`, `assertHttpUrl`).
 
+12. **exifr 7.1.3 reads only part of the embedded metadata.** It throws "Unknown file format" on WebP and silently skips PNG `zTXt` and `iTXt` (except the XMP one), the JPEG comment segment and C2PA manifests. `ImageEmbeddedData` walks the block headers for all of these.
+    *Tell:* a direct `exifr.parse` call on an uploaded file; an exifr upgrade; a walker change that searches the whole file instead of one block.
+    *Check:* go through `ImageMetadata.readExif`; the walker stops at `IEND` and `SOS`, never reads image data and keeps the inflate limits (the chunk count limit matters as much as the size limit). `src/utils/ImageEmbeddedData.ts`, `src/utils/ImageMetadata.ts`.
+
+13. **exifr returns `userComment` (lowercase key) as raw bytes.** The value is an 8-byte character code plus payload in a `Uint8Array`, which `NulChar.strip` passes through and `JSON.stringify` turns into an object with one key per byte. It may be a view on the input buffer.
+    *Tell:* a lookup of `UserComment` for the Exif tag; a byte swap or other in-place decoding of the array.
+    *Check:* `ImageMetadata.readExif` returns decoded text under `userComment` and leaves the input unchanged. `src/utils/ImageEmbeddedData.ts` (`decodeUserComment`).
+
+14. **The `C2PA` summary is an unverified text search.** `SEC` No signature or hash is checked, so anyone can write or strip it; the manifest store can also hold ingredient manifests, so a source type or claim generator may describe a source file and not the image itself. A PNG text keyword may itself be `C2PA` or `Comment`, so the value can be a plain string chosen by the uploader. In JPEG any APP11 `JP` JUMBF box sets the key, so an empty summary does not prove that a C2PA manifest exists.
+    *Tell:* code that treats `C2PA` as proof of origin, grants trust on its absence, or reads `.digitalSourceTypes` without checking the shape.
+    *Check:* use it only as a hint and test that `digitalSourceTypes` is an array. `src/utils/ImageEmbeddedData.ts` (`summarizeCredentials`).
+
 ---
 
 ## Build and packaging

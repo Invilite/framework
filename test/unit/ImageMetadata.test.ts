@@ -1,4 +1,5 @@
 import sharp from "sharp";
+import {crc32, deflateSync} from "node:zlib";
 import {ImageMetadata} from "../../src/utils/ImageMetadata";
 
 async function jpeg(overrides: {withExif?: boolean} = {}): Promise<Buffer> {
@@ -58,6 +59,238 @@ describe('ImageMetadata.readExif', () => {
 
     it('plik bez EXIF → null', async (): Promise<void> => {
         await expect(ImageMetadata.readExif(await jpeg())).resolves.toBeNull();
+    });
+});
+
+const SOURCE_TYPE: string = 'http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia';
+const XMP: string = '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+    + '<rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:CreatorTool="Example Tool"/>'
+    + '</rdf:RDF></x:xmpmeta>';
+
+function blank(): sharp.Sharp {
+    return sharp({create: {width: 40, height: 30, channels: 3, background: {r: 10, g: 20, b: 30}}});
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+    const length: Buffer = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const body: Buffer = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+    const checksum: Buffer = Buffer.alloc(4);
+    checksum.writeUInt32BE(crc32(body));
+
+    return Buffer.concat([length, body, checksum]);
+}
+
+async function png(...chunks: Buffer[]): Promise<Buffer> {
+    const base: Buffer = await blank().png().toBuffer();
+
+    return Buffer.concat([base.subarray(0, 33), ...chunks, base.subarray(33)]);
+}
+
+function internationalText(keyword: string, text: string, compressed: boolean = false): Buffer {
+    const bytes: Buffer = Buffer.from(text, 'utf8');
+
+    return pngChunk('iTXt', Buffer.concat([
+        Buffer.from(`${keyword}\0`, 'latin1'),
+        Buffer.from([compressed ? 1 : 0, 0, 0, 0]),
+        compressed ? deflateSync(bytes) : bytes,
+    ]));
+}
+
+function compressedText(keyword: string, text: string): Buffer {
+    return pngChunk('zTXt', Buffer.concat([
+        Buffer.from(`${keyword}\0\0`, 'latin1'), deflateSync(Buffer.from(text, 'latin1')),
+    ]));
+}
+
+function jpegSegment(marker: number, payload: Buffer): Buffer {
+    const header: Buffer = Buffer.from([0xff, marker, 0, 0]);
+    header.writeUInt16BE(payload.length + 2, 2);
+
+    return Buffer.concat([header, payload]);
+}
+
+async function jpegWith(...segments: Buffer[]): Promise<Buffer> {
+    const base: Buffer = await jpeg();
+
+    return Buffer.concat([base.subarray(0, 2), ...segments, base.subarray(2)]);
+}
+
+function cborText(text: string): Buffer {
+    const bytes: Buffer = Buffer.from(text, 'utf8');
+    const header: Buffer = bytes.length < 24 ? Buffer.from([0x60 + bytes.length]) : Buffer.from([0x78, bytes.length]);
+
+    return Buffer.concat([header, bytes]);
+}
+
+async function jpegWithUserComment(code: string, payload: Buffer): Promise<Buffer> {
+    const placeholder: string = 'P'.repeat(payload.length);
+    const buffer: Buffer = await blank().withExif({IFD2: {UserComment: placeholder}}).jpeg().toBuffer();
+    const at: number = buffer.indexOf(`ASCII\0\0\0${placeholder}`, 0, 'latin1');
+    expect(at).toBeGreaterThan(-1);
+    buffer.write(code, at, 'latin1');
+    payload.copy(buffer, at + 8);
+
+    return buffer;
+}
+
+describe('ImageMetadata.readExif: dane osadzone', () => {
+    it('WebP z EXIF i XMP jest czytany zamiast rzucać wyjątek o nieznanym formacie', async (): Promise<void> => {
+        const buffer: Buffer = await blank().withExif({IFD0: {Make: 'Cam'}}).withXmp(XMP).webp().toBuffer();
+
+        const exif: Record<string, unknown> | null = await ImageMetadata.readExif(buffer);
+
+        expect(exif).toMatchObject({Make: 'Cam', CreatorTool: 'Example Tool'});
+    });
+
+    it('WebP tylko z XMP nie gubi XMP', async (): Promise<void> => {
+        const buffer: Buffer = await blank().withXmp(XMP).webp().toBuffer();
+
+        await expect(ImageMetadata.readExif(buffer)).resolves.toMatchObject({CreatorTool: 'Example Tool'});
+    });
+
+    it('WebP z EXIF jako gołym TIFF po bloku o nieparzystej długości jest czytany', async (): Promise<void> => {
+        const source: Buffer = await blank().withExif({IFD0: {Make: 'Cam'}}).webp().toBuffer();
+        const at: number = source.indexOf('Exif\0\0', 0, 'latin1');
+        const tiff: Buffer = source.subarray(at + 6, at + source.readUInt32LE(at - 4));
+        const riffChunk: (type: string, data: Buffer) => Buffer = (type: string, data: Buffer): Buffer => {
+            const header: Buffer = Buffer.alloc(8);
+            header.write(type, 'latin1');
+            header.writeUInt32LE(data.length, 4);
+
+            return Buffer.concat([header, data, Buffer.alloc(data.length % 2)]);
+        };
+        const buffer: Buffer = Buffer.concat([
+            Buffer.from('RIFF\0\0\0\0WEBP', 'latin1'), riffChunk('JUNK', Buffer.from('odd')), riffChunk('EXIF', tiff),
+        ]);
+
+        await expect(ImageMetadata.readExif(buffer)).resolves.toMatchObject({Make: 'Cam'});
+    });
+
+    it.each([
+        ['bez metadanych', 0],
+        ['ucięty', 7],
+    ])('WebP %s daje null zamiast wyjątku', async (_name: string, cut: number): Promise<void> => {
+        const buffer: Buffer = await blank().webp().toBuffer();
+
+        await expect(ImageMetadata.readExif(buffer.subarray(0, buffer.length - cut))).resolves.toBeNull();
+    });
+
+    it('chunk C2PA w WebP trafia do podsumowania', async (): Promise<void> => {
+        const manifest: Buffer = cborText(SOURCE_TYPE);
+        const header: Buffer = Buffer.alloc(8);
+        header.write('C2PA', 'latin1');
+        header.writeUInt32LE(manifest.length, 4);
+        const base: Buffer = await blank().webp().toBuffer();
+        const buffer: Buffer = Buffer.concat([base, header, manifest, Buffer.alloc(manifest.length % 2)]);
+
+        await expect(ImageMetadata.readExif(buffer)).resolves.toEqual({
+            C2PA: {digitalSourceTypes: [SOURCE_TYPE], claimGenerator: null},
+        });
+    });
+
+    it('iTXt z polskimi znakami nie ginie ani nie jest psuty przez Latin-1', async (): Promise<void> => {
+        const buffer: Buffer = await png(internationalText('parameters', 'zażółć gęślą jaźń'));
+
+        await expect(ImageMetadata.readExif(buffer)).resolves.toMatchObject({parameters: 'zażółć gęślą jaźń'});
+    });
+
+    it('skompresowany iTXt i zTXt są rozpakowywane', async (): Promise<void> => {
+        const buffer: Buffer = await png(internationalText('first', 'łódź', true), compressedText('second', 'plain'));
+
+        await expect(ImageMetadata.readExif(buffer)).resolves.toMatchObject({first: 'łódź', second: 'plain'});
+    });
+
+    it('bomba zTXt ponad limit jest pomijana bez wyjątku, a pozostałe klucze zostają', async (): Promise<void> => {
+        const buffer: Buffer = await png(
+            compressedText('bomb', 'a'.repeat(2 * 1024 * 1024)), compressedText('other', 'kept'),
+        );
+
+        const exif: Record<string, unknown> | null = await ImageMetadata.readExif(buffer);
+
+        expect(exif).not.toHaveProperty('bomb');
+        expect(exif).toMatchObject({other: 'kept', ImageWidth: 40});
+    });
+
+    it('klucz ustawiony przez tEXt nie jest nadpisywany przez późniejszy iTXt', async (): Promise<void> => {
+        const buffer: Buffer = await png(
+            pngChunk('tEXt', Buffer.from('parameters\0first', 'latin1')), internationalText('parameters', 'second'),
+        );
+
+        await expect(ImageMetadata.readExif(buffer)).resolves.toMatchObject({parameters: 'first'});
+    });
+
+    it.each([
+        ['UTF-8', Buffer.from('notatka żółta', 'utf8'), 'notatka żółta'],
+        ['Latin-1', Buffer.from('caf\u00e9', 'latin1'), 'café'],
+    ])('komentarz JPEG COM (%s) jest zwracany', async (_name: string, payload: Buffer, expected: string): Promise<void> => {
+        const buffer: Buffer = await jpegWith(jpegSegment(0xfe, payload));
+
+        await expect(ImageMetadata.readExif(buffer)).resolves.toEqual({Comment: expected});
+    });
+
+    it.each([
+        ['ASCII', 'ASCII\0\0\0', Buffer.from('plain text  \0\0', 'latin1'), 'plain text'],
+        ['UNICODE little-endian bez BOM', 'UNICODE\0', Buffer.from('zażółć ok', 'utf16le'), 'zażółć ok'],
+        ['UNICODE big-endian bez BOM', 'UNICODE\0', Buffer.from('zażółć ok', 'utf16le').swap16(), 'zażółć ok'],
+        ['UNICODE little-endian z BOM', 'UNICODE\0', Buffer.from('\ufeffżółw', 'utf16le'), 'żółw'],
+        ['bez kodu znaków', '\0\0\0\0\0\0\0\0', Buffer.from('gęś', 'utf8'), 'gęś'],
+    ])('userComment %s wraca jako tekst, nie bajty, a bufor wejściowy się nie zmienia', async (
+        _name: string, code: string, payload: Buffer, expected: string,
+    ): Promise<void> => {
+        const buffer: Buffer = await jpegWithUserComment(code, payload);
+        const original: Buffer = Buffer.from(buffer);
+
+        await expect(ImageMetadata.readExif(buffer)).resolves.toMatchObject({userComment: expected});
+        expect(buffer.equals(original)).toBe(true);
+    });
+
+    it('pusty userComment usuwa klucz', async (): Promise<void> => {
+        const buffer: Buffer = await jpegWithUserComment('ASCII\0\0\0', Buffer.alloc(6));
+
+        const exif: Record<string, unknown> | null = await ImageMetadata.readExif(buffer);
+
+        expect(exif).not.toBeNull();
+        expect(exif).not.toHaveProperty('userComment');
+    });
+
+    it('manifest C2PA pocięty między dwa segmenty APP11 jest sklejany bez powtórzonego nagłówka', async (): Promise<void> => {
+        const manifest: Buffer = Buffer.concat(
+            [cborText('claim_generator'), cborText('Example Generator 1.0'), cborText(SOURCE_TYPE)],
+        );
+        const boxHeader: Buffer = Buffer.alloc(8);
+        boxHeader.writeUInt32BE(manifest.length + 8);
+        boxHeader.write('jumb', 4, 'latin1');
+        const split: number = manifest.indexOf('digitalsourcetype') + 5;
+        const segment: (sequence: number, part: Buffer) => Buffer = (sequence: number, part: Buffer): Buffer => {
+            const prefix: Buffer = Buffer.from([0x4a, 0x50, 0, 1, 0, 0, 0, sequence]);
+
+            return jpegSegment(0xeb, Buffer.concat([prefix, boxHeader, part]));
+        };
+        const buffer: Buffer = await jpegWith(
+            segment(1, manifest.subarray(0, split)), segment(2, manifest.subarray(split)),
+        );
+
+        await expect(ImageMetadata.readExif(buffer)).resolves.toEqual({
+            C2PA: {digitalSourceTypes: [SOURCE_TYPE], claimGenerator: 'Example Generator 1.0'},
+        });
+    });
+
+    it('chunk caBX w PNG trafia do podsumowania', async (): Promise<void> => {
+        const buffer: Buffer = await png(pngChunk('caBX', cborText(SOURCE_TYPE)));
+
+        await expect(ImageMetadata.readExif(buffer)).resolves.toMatchObject({
+            C2PA: {digitalSourceTypes: [SOURCE_TYPE], claimGenerator: null},
+        });
+    });
+
+    it('adres w danych obrazu PNG nie tworzy klucza C2PA', async (): Promise<void> => {
+        const base: Buffer = await png();
+        const buffer: Buffer = Buffer.concat([
+            base.subarray(0, 33), pngChunk('IDAT', Buffer.from(SOURCE_TYPE)), base.subarray(33),
+        ]);
+
+        await expect(ImageMetadata.readExif(buffer)).resolves.not.toHaveProperty('C2PA');
     });
 });
 
