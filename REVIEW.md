@@ -396,6 +396,18 @@ Register of non-obvious behaviors in this framework: things that caused (or coul
    *Tell:* a log call or `error` field built from a response body, an exception message or a request value without `scrub`; a new log line in `FcmPushSender` that prints `target.token`, the access token or the assertion.
    *Check:* every string that leaves the sender goes through `scrub` (device token, access token, `Bearer ...` redacted, length capped) or is a fixed text; `test/unit/FcmPushSender.test.ts` asserts nothing secret in `error`. `src/services/Push/FcmPushSender.ts` (`scrub`, `requestAccessToken`).
 
+4. **`BadDeviceToken` from APNs is not a dead token.** A token of the other environment (a development build sent to production, or the reverse) and a wrong topic answer `400 BadDeviceToken` or `DeviceTokenNotForTopic`, so treating them as `unregistered` wipes every iOS device after one wrong setting.
+   *Tell:* a change in `ApnsPushSender.decisionFor` that maps anything but `410` with `Unregistered` or `ExpiredToken` to `unregistered`.
+   *Check:* the outcome table in `test/unit/ApnsPushSender.test.ts`. `src/services/Push/ApnsPushSender.ts`.
+
+5. **The global `fetch` cannot reach APNs.** APNs speaks only HTTP/2 and `fetch` in Node 24 fails with a protocol error, which looks like a network failure and is retried.
+   *Tell:* `ApnsConnection` replaced by `fetch` or `axios` to match `FcmPushSender`.
+   *Check:* a push with a made-up hexadecimal token to the real host answers `BadDeviceToken`. `src/services/Push/ApnsConnection.ts`.
+
+6. **`http2` hides two waits from a timeout.** Destroying a session that is still connecting emits nothing until the TCP attempt ends (over two minutes when packets are dropped), and `session.request()` over the stream limit queues silently, so its timer runs while nothing was sent and `session.close()` cancels it with the rest of the queue. APNs allows one stream on a new connection, so this is every first batch.
+   *Tell:* a connect timer that only calls `session.destroy()`; `session.request()` without a check of `remoteSettings.maxConcurrentStreams`.
+   *Check:* the timer rejects by itself and destroys the socket; `ApnsSession.takeStream` guards every request. `src/services/Push/ApnsConnection.ts`, `test/unit/ApnsConnection.test.ts`.
+
 ---
 
 ## Error tracking

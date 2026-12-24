@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). During 0.x a new feature or a breaking change bumps the minor version, a fix bumps the patch.
 
+## [0.7.0] - 2026-12-24
+
+### Added
+
+- `services/Push/ApnsPushSender` with `ApnsKey` and `ApnsConnection`: sends pushes to iOS devices straight through APNs (HTTP/2, provider token), without a new dependency. `dataKey` places `data` under one payload key for client libraries that read only that key.
+- `services/Push/PlatformPushSender`: routes each target to the sender of its platform.
+- `PushMessage.ios`: `{threadId?, collapseId?, sound?}`; `FcmPushSender` ignores it.
+
 ## [0.6.0] - 2026-12-23
 
 ### Added
