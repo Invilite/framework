@@ -191,14 +191,19 @@ describe('ApnsPushSender outcomes', () => {
         expect(harness.requests).toHaveLength(2);
     });
 
-    it('returns results in the order of targets when answers come back in another order', async () => {
+    it('returns results in the order of targets when the first answer comes last', async () => {
         const harness: Harness = new Harness();
+        let releaseFirst: () => void = (): void => undefined;
+        const lastAnswered: Promise<void> = new Promise<void>((resolve: () => void): void => {
+            releaseFirst = resolve;
+        });
         harness.responder = async (request: ApnsRequest): Promise<ApnsResponse> => {
-            const first: boolean = request.path.endsWith('aa');
-            await new Promise<void>((resolve: () => void): void => {
-                setTimeout(resolve, first ? 20 : 0);
-            });
-            return first ? refusal(410, 'Unregistered') : {status: 200, body: ''};
+            if (request.path.endsWith('aa')) {
+                await lastAnswered;
+                return refusal(410, 'Unregistered');
+            }
+            releaseFirst();
+            return {status: 200, body: ''};
         };
         const results: PushResult[] = await harness.sender().send([
             {token: 'aa', platform: 'ios'},

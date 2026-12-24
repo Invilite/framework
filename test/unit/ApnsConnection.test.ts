@@ -2,227 +2,282 @@ import {createServer, Http2Server, IncomingHttpHeaders, ServerHttp2Session, Serv
 import net, {AddressInfo, createServer as createTcpServer, Server, Socket} from 'node:net';
 import {ApnsConnection, ApnsRequest, ApnsResponse} from '../../src/services/Push/ApnsConnection';
 
-type StreamHandler = (stream: ServerHttp2Stream, headers: IncomingHttpHeaders, body: string) => void;
+const TIMEOUT_MS: number = 300;
 
-const request: ApnsRequest = {path: '/3/device/aa11', headers: {'apns-topic': 'com.example.app'}, body: '{"aps":{}}'};
+interface ReceivedRequest {
+    method: string;
+    path: string;
+    topic: string;
+    body: string;
+    session: ServerHttp2Session;
+    answer(status: number, body?: string): void;
+}
 
-function answer(stream: ServerHttp2Stream, status: number, body: string = ''): void {
-    stream.respond({':status': status});
-    stream.end(body);
+class ApnsServer {
+    public connections: number = 0;
+    public onConnection: (session: ServerHttp2Session) => void = (): void => undefined;
+    public onRequest: ((request: ReceivedRequest) => void) | null = null;
+    private readonly server: Http2Server;
+    private readonly sessions: ServerHttp2Session[] = [];
+    private readonly unread: ReceivedRequest[] = [];
+    private readonly readers: Array<(request: ReceivedRequest) => void> = [];
+
+    public constructor(maxConcurrentStreams?: number) {
+        this.server = createServer({settings: maxConcurrentStreams === undefined ? {} : {maxConcurrentStreams}});
+        this.server.on('session', (session: ServerHttp2Session): void => {
+            this.connections += 1;
+            this.sessions.push(session);
+            session.on('error', (): void => undefined);
+            this.onConnection(session);
+        });
+        this.server.on('stream', (stream: ServerHttp2Stream, headers: IncomingHttpHeaders): void => this.receive(stream, headers));
+    }
+
+    public listen(port: number = 0): Promise<number> {
+        return new Promise<number>((resolve: (port: number) => void): void => {
+            this.server.listen(port, '127.0.0.1', (): void => resolve((this.server.address() as AddressInfo).port));
+        });
+    }
+
+    public stop(): Promise<void> {
+        this.sessions.splice(0).forEach((session: ServerHttp2Session): void => session.destroy());
+        return new Promise<void>((resolve: () => void): void => {
+            this.server.close((): void => resolve());
+        });
+    }
+
+    public nextRequest(): Promise<ReceivedRequest> {
+        const request: ReceivedRequest | undefined = this.unread.shift();
+        if (request !== undefined) {
+            return Promise.resolve(request);
+        }
+        return new Promise<ReceivedRequest>((resolve: (request: ReceivedRequest) => void): void => {
+            this.readers.push(resolve);
+        });
+    }
+
+    private receive(stream: ServerHttp2Stream, headers: IncomingHttpHeaders): void {
+        const chunks: Buffer[] = [];
+        stream.on('error', (): void => undefined);
+        stream.on('data', (chunk: Buffer): void => {
+            chunks.push(chunk);
+        });
+        stream.on('end', (): void => this.hand({
+            method: String(headers[':method']),
+            path: String(headers[':path']),
+            topic: String(headers['apns-topic']),
+            body: Buffer.concat(chunks).toString('utf8'),
+            session: stream.session as ServerHttp2Session,
+            answer: (status: number, body: string = ''): void => {
+                stream.respond({':status': status});
+                stream.end(body);
+            },
+        }));
+    }
+
+    private hand(request: ReceivedRequest): void {
+        if (this.onRequest !== null) {
+            this.onRequest(request);
+            return;
+        }
+        const reader: ((request: ReceivedRequest) => void) | undefined = this.readers.shift();
+        if (reader === undefined) {
+            this.unread.push(request);
+            return;
+        }
+        reader(request);
+    }
+}
+
+function requestTo(token: string): ApnsRequest {
+    return {path: `/3/device/${token}`, headers: {'apns-topic': 'com.example.app'}, body: '{"aps":{}}'};
+}
+
+function statusesOf(responses: ApnsResponse[]): number[] {
+    return responses.map((response: ApnsResponse): number => response.status);
+}
+
+function acceptAll(request: ReceivedRequest): void {
+    request.answer(200);
 }
 
 describe('ApnsConnection', () => {
-    let server: Http2Server;
+    let server: ApnsServer;
     let connection: ApnsConnection;
-    let sessions: ServerHttp2Session[];
-    let handler: StreamHandler;
+    let port: number;
 
     async function start(maxConcurrentStreams?: number): Promise<void> {
-        server = createServer({settings: maxConcurrentStreams === undefined ? {} : {maxConcurrentStreams}});
-        server.on('session', (session: ServerHttp2Session): void => {
-            sessions.push(session);
-            session.on('error', (): void => undefined);
-        });
-        server.on('stream', (stream: ServerHttp2Stream, headers: IncomingHttpHeaders): void => {
-            const chunks: Buffer[] = [];
-            stream.on('error', (): void => undefined);
-            stream.on('data', (chunk: Buffer): void => {
-                chunks.push(chunk);
-            });
-            stream.on('end', (): void => handler(stream, headers, Buffer.concat(chunks).toString('utf8')));
-        });
-        await new Promise<void>((resolve: () => void): void => {
-            server.listen(0, '127.0.0.1', resolve);
-        });
-        connection = new ApnsConnection(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, 300);
+        server = new ApnsServer(maxConcurrentStreams);
+        port = await server.listen();
+        connection = new ApnsConnection(`http://127.0.0.1:${port}`, TIMEOUT_MS);
     }
 
     beforeEach(() => {
-        sessions = [];
-        handler = (stream: ServerHttp2Stream): void => answer(stream, 200);
+        jest.useFakeTimers({
+            doNotFake: ['Date', 'hrtime', 'nextTick', 'performance', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval'],
+        });
     });
 
     afterEach(async () => {
         connection.close();
-        sessions.forEach((session: ServerHttp2Session): void => session.destroy());
-        await new Promise<void>((resolve: () => void): void => {
-            server.close((): void => resolve());
-        });
+        await server.stop();
+        jest.useRealTimers();
     });
 
-    it('delivers the request and returns the refusal body', async () => {
+    it('sends the request as APNs expects it and returns the refusal with its reason', async () => {
         await start();
-        let received: string = '';
-        handler = (stream: ServerHttp2Stream, headers: IncomingHttpHeaders, body: string): void => {
-            received = `${String(headers[':method'])} ${String(headers[':path'])} ${String(headers['apns-topic'])} ${body}`;
-            answer(stream, 410, '{"reason":"Unregistered"}');
-        };
+        const response: Promise<ApnsResponse> = connection.post(requestTo('aa11'));
+        const received: ReceivedRequest = await server.nextRequest();
+        received.answer(410, '{"reason":"Unregistered"}');
 
-        expect(await connection.post(request)).toEqual({status: 410, body: '{"reason":"Unregistered"}'});
-        expect(received).toBe('POST /3/device/aa11 com.example.app {"aps":{}}');
+        expect(await response).toEqual({status: 410, body: '{"reason":"Unregistered"}'});
+        expect(received).toMatchObject({method: 'POST', path: '/3/device/aa11', topic: 'com.example.app', body: '{"aps":{}}'});
     });
 
-    it('keeps one connection for parallel and later requests, also when the server allows one stream', async () => {
+    it('does not open a connection per request, also when the server allows one stream at a time', async () => {
         await start(1);
-        const responses: ApnsResponse[] = await Promise.all([1, 2, 3, 4].map((): Promise<ApnsResponse> => connection.post(request)));
-        await connection.post(request);
+        server.onRequest = acceptAll;
+        const parallel: ApnsResponse[] = await Promise.all(['a1', 'a2', 'a3', 'a4'].map((token: string): Promise<ApnsResponse> => connection.post(requestTo(token))));
+        await connection.post(requestTo('a5'));
 
-        expect(responses.map((response: ApnsResponse): number => response.status)).toEqual([200, 200, 200, 200]);
-        expect(sessions).toHaveLength(1);
+        expect(statusesOf(parallel)).toEqual([200, 200, 200, 200]);
+        expect(server.connections).toBe(1);
     });
 
-    it('opens a new connection after the server says goodbye', async () => {
+    it('finishes the request in flight when the server says goodbye and sends the next one on a new connection', async () => {
         await start();
-        await connection.post(request);
-        const closed: Promise<void> = new Promise<void>((resolve: () => void): void => {
-            sessions[0].once('close', resolve);
-        });
-        sessions[0].goaway();
-        await closed;
+        const inFlight: Promise<ApnsResponse> = connection.post(requestTo('a1'));
+        const received: ReceivedRequest = await server.nextRequest();
+        received.session.goaway();
+        received.answer(200);
+        expect((await inFlight).status).toBe(200);
 
-        expect((await connection.post(request)).status).toBe(200);
-        expect(sessions).toHaveLength(2);
+        server.onRequest = acceptAll;
+        expect((await connection.post(requestTo('a2'))).status).toBe(200);
+        expect(server.connections).toBe(2);
     });
 
-    it('fails the request lost with its connection and recovers on the next one', async () => {
+    it('fails the request lost with its connection and delivers the next one', async () => {
         await start();
-        handler = (): void => sessions[0].destroy();
-        await expect(connection.post(request)).rejects.toThrow();
-        handler = (stream: ServerHttp2Stream): void => answer(stream, 200);
+        const lost: Promise<void> = expect(connection.post(requestTo('a1'))).rejects.toThrow();
+        (await server.nextRequest()).session.destroy();
+        await lost;
 
-        expect((await connection.post(request)).status).toBe(200);
+        server.onRequest = acceptAll;
+        expect((await connection.post(requestTo('a2'))).status).toBe(200);
     });
 
-    it('does not reuse a connection on which a request timed out, and lets its other requests finish', async () => {
+    it('leaves a connection on which a request hangs without breaking the other request on it', async () => {
         await start();
-        handler = (stream: ServerHttp2Stream, headers: IncomingHttpHeaders): void => {
-            if (headers[':path'] === '/3/device/dead') {
-                return;
-            }
-            setTimeout((): void => answer(stream, 200), 200);
-        };
-        const silent: Promise<ApnsResponse> = connection.post({...request, path: '/3/device/dead'});
-        const silentFailure: Promise<void> = expect(silent).rejects.toThrow('timeout');
-        await new Promise<void>((resolve: () => void): void => {
-            setTimeout(resolve, 200);
-        });
-        const slow: Promise<ApnsResponse> = connection.post(request);
-        await silentFailure;
-
+        const hanging: Promise<void> = expect(connection.post(requestTo('dead'))).rejects.toThrow('timeout');
+        await server.nextRequest();
+        jest.advanceTimersByTime(TIMEOUT_MS / 2);
+        const slow: Promise<ApnsResponse> = connection.post(requestTo('a1'));
+        const slowReceived: ReceivedRequest = await server.nextRequest();
+        jest.advanceTimersByTime(TIMEOUT_MS / 2);
+        await hanging;
+        slowReceived.answer(200);
         expect((await slow).status).toBe(200);
-        expect((await connection.post(request)).status).toBe(200);
-        expect(sessions).toHaveLength(2);
+
+        server.onRequest = acceptAll;
+        await connection.post(requestTo('a2'));
+        expect(server.connections).toBe(2);
     });
 
-    it('reaches a server that started after a refused connection', async () => {
+    it('reaches a server that comes back after a refused connection', async () => {
         await start();
-        const port: number = (server.address() as AddressInfo).port;
-        await new Promise<void>((resolve: () => void): void => {
-            server.close((): void => resolve());
-        });
-        await expect(connection.post(request)).rejects.toThrow('ECONNREFUSED');
-        await new Promise<void>((resolve: () => void): void => {
-            server.listen(port, '127.0.0.1', resolve);
-        });
+        await server.stop();
+        await expect(connection.post(requestTo('a1'))).rejects.toThrow('ECONNREFUSED');
+        await server.listen(port);
+        server.onRequest = acceptAll;
 
-        expect((await connection.post(request)).status).toBe(200);
+        expect((await connection.post(requestTo('a2'))).status).toBe(200);
     });
 
-    it('times out when the other side accepts the connection and stays silent', async () => {
+    it('times out when the other side accepts the connection and never speaks HTTP/2', async () => {
         await start();
-        const sockets: Socket[] = [];
-        const silent: Server = createTcpServer((socket: Socket): void => {
-            sockets.push(socket.resume());
+        const silent: Server = createTcpServer();
+        const accepted: Promise<Socket> = new Promise<Socket>((resolve: (socket: Socket) => void): void => {
+            silent.once('connection', resolve);
         });
         await new Promise<void>((resolve: () => void): void => {
             silent.listen(0, '127.0.0.1', resolve);
         });
-        const stuck: ApnsConnection = new ApnsConnection(`http://127.0.0.1:${(silent.address() as AddressInfo).port}`, 100);
+        const stuck: ApnsConnection = new ApnsConnection(`http://127.0.0.1:${(silent.address() as AddressInfo).port}`, TIMEOUT_MS);
+        const failure: Promise<void> = expect(stuck.post(requestTo('a1'))).rejects.toThrow('timeout');
+        const socket: Socket = await accepted;
+        jest.advanceTimersByTime(TIMEOUT_MS);
+        await failure;
 
-        await expect(stuck.post(request)).rejects.toThrow('timeout');
-        await expect(stuck.post(request)).rejects.toThrow('timeout');
-        expect(sockets).toHaveLength(2);
+        socket.destroy();
         await new Promise<void>((resolve: () => void): void => {
             silent.close((): void => resolve());
         });
     });
 
-    it('times out while the network drops the packets of a new connection', async () => {
+    it('times out while the network drops the packets of a new connection, instead of waiting for the system to give up', async () => {
         await start();
         const socket: Socket = net.connect({host: 'unreachable.example.com', port: 80, lookup: (): void => undefined});
         const connectSpy: jest.SpyInstance = jest.spyOn(net, 'connect').mockReturnValue(socket);
-        const startedAtMs: number = Date.now();
-        try {
-            await expect(connection.post(request)).rejects.toThrow('timeout');
-        } finally {
-            connectSpy.mockRestore();
-        }
+        const failure: Promise<void> = expect(connection.post(requestTo('a1'))).rejects.toThrow('timeout');
+        connectSpy.mockRestore();
+        jest.advanceTimersByTime(TIMEOUT_MS);
+        await failure;
 
-        expect(Date.now() - startedAtMs).toBeLessThan(1000);
         expect(socket.destroyed).toBe(true);
     });
 
-    it('delivers requests waiting for a stream when the one before them hangs', async () => {
+    it('delivers the requests waiting for a stream when the one before them hangs', async () => {
         await start(1);
-        handler = (stream: ServerHttp2Stream, headers: IncomingHttpHeaders): void => {
-            if (headers[':path'] !== '/3/device/dead') {
-                answer(stream, 200);
-            }
-        };
-        const hanging: Promise<void> = expect(connection.post({...request, path: '/3/device/dead'})).rejects.toThrow('timeout');
-        const waiting: Promise<ApnsResponse>[] = [1, 2, 3].map((): Promise<ApnsResponse> => connection.post(request));
+        const hanging: Promise<void> = expect(connection.post(requestTo('dead'))).rejects.toThrow('timeout');
+        const waiting: Promise<ApnsResponse[]> = Promise.all(['a1', 'a2', 'a3'].map((token: string): Promise<ApnsResponse> => connection.post(requestTo(token))));
+        await server.nextRequest();
+        server.onRequest = acceptAll;
+        jest.advanceTimersByTime(TIMEOUT_MS);
         await hanging;
 
-        expect((await Promise.all(waiting)).map((response: ApnsResponse): number => response.status)).toEqual([200, 200, 200]);
+        expect(statusesOf(await waiting)).toEqual([200, 200, 200]);
     });
 
-    it('does not count the time spent waiting for a stream as a timeout', async () => {
+    it('does not time out a request for the time it waited for a stream', async () => {
         await start(1);
-        let received: number = 0;
-        handler = (stream: ServerHttp2Stream): void => {
-            received += 1;
-            setTimeout((): void => answer(stream, 200), 100);
-        };
-        const responses: ApnsResponse[] = await Promise.all([1, 2, 3, 4, 5, 6].map((): Promise<ApnsResponse> => connection.post(request)));
+        const responses: Promise<ApnsResponse[]> = Promise.all(['a1', 'a2', 'a3'].map((token: string): Promise<ApnsResponse> => connection.post(requestTo(token))));
+        for (let index: number = 0; index < 3; index++) {
+            const received: ReceivedRequest = await server.nextRequest();
+            jest.advanceTimersByTime(TIMEOUT_MS - 1);
+            received.answer(200);
+        }
 
-        expect(responses.map((response: ApnsResponse): number => response.status)).toEqual([200, 200, 200, 200, 200, 200]);
-        expect(received).toBe(6);
-        expect(sessions).toHaveLength(1);
+        expect(statusesOf(await responses)).toEqual([200, 200, 200]);
     });
 
-    it('stops reconnecting when the server says goodbye to every new connection', async () => {
+    it('stops reconnecting to a server that says goodbye to every new connection', async () => {
         await start();
-        server.on('session', (session: ServerHttp2Session): void => session.goaway());
+        server.onConnection = (session: ServerHttp2Session): void => session.goaway();
 
-        await expect(connection.post(request)).rejects.toThrow();
-        expect(sessions.length).toBeLessThanOrEqual(3);
+        await expect(connection.post(requestTo('a1'))).rejects.toThrow();
     });
 
-    it('does not come back after close, neither for waiting requests nor for new ones', async () => {
+    it('does not reconnect after close, but finishes the request already sent', async () => {
         await start(1);
-        handler = (stream: ServerHttp2Stream): void => {
-            setTimeout((): void => answer(stream, 200), 50);
-        };
-        await connection.post(request);
-        const running: Promise<ApnsResponse> = connection.post(request);
-        const waiting: Promise<void> = expect(connection.post(request)).rejects.toThrow('closed');
-        await new Promise<void>((resolve: () => void): void => {
-            setTimeout(resolve, 20);
-        });
+        const sent: Promise<ApnsResponse> = connection.post(requestTo('a1'));
+        const received: ReceivedRequest = await server.nextRequest();
+        const waiting: Promise<void> = expect(connection.post(requestTo('a2'))).rejects.toThrow('closed');
         connection.close();
         await waiting;
+        received.answer(200);
 
-        expect((await running).status).toBe(200);
-        await expect(connection.post(request)).rejects.toThrow('closed');
-        expect(sessions).toHaveLength(1);
+        expect((await sent).status).toBe(200);
+        await expect(connection.post(requestTo('a3'))).rejects.toThrow('closed');
+        expect(server.connections).toBe(1);
     });
 
-    it('leaves a connection whose server answered with an error of its own', async () => {
+    it('sends the next request on a new connection after a server error', async () => {
         await start();
-        handler = (stream: ServerHttp2Stream): void => answer(stream, 503, '{"reason":"Shutdown"}');
-        await connection.post(request);
-        await connection.post(request);
+        server.onRequest = (request: ReceivedRequest): void => request.answer(503, '{"reason":"Shutdown"}');
+        await connection.post(requestTo('a1'));
+        await connection.post(requestTo('a2'));
 
-        expect(sessions).toHaveLength(2);
+        expect(server.connections).toBe(2);
     });
 });

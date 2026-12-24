@@ -408,6 +408,10 @@ Register of non-obvious behaviors in this framework: things that caused (or coul
    *Tell:* a connect timer that only calls `session.destroy()`; `session.request()` without a check of `remoteSettings.maxConcurrentStreams`.
    *Check:* the timer rejects by itself and destroys the socket; `ApnsSession.takeStream` guards every request. `src/services/Push/ApnsConnection.ts`, `test/unit/ApnsConnection.test.ts`.
 
+7. **On Node 25 an `http2` server session does not emit `close` after it sent `goaway()`.** Node 24 and 26 do, so a test waiting for that event passes locally and hangs in CI, which runs 24 and 25. The client side is correct on all three.
+   *Tell:* a test awaiting `close` of a server session or socket to learn that the client has reacted.
+   *Check:* wait for the effect at the server (the next request, the answer to the one in flight); fake timers instead of short real timeouts; the suite run on every version of the CI matrix. `test/unit/ApnsConnection.test.ts`.
+
 ---
 
 ## Error tracking
