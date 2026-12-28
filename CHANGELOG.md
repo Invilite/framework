@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). During 0.x a new feature or a breaking change bumps the minor version, a fix bumps the patch.
 
+## [0.7.1] - 2026-12-29
+
+### Added
+
+- `PushMessage.ios.badge`: the number on the app icon. A message without a title and a body that carries it only updates the number, without an alert or a sound; `FcmPushSender` ignores it.
+- `PushMessage.ios.expiration`: the `apns-expiration` header; `0` keeps the push from being stored for an offline device.
+
 ## [0.7.0] - 2026-12-24
 
 ### Added

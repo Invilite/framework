@@ -151,8 +151,11 @@ export class ApnsPushSender implements PushSender {
             if (message.ios?.threadId) {
                 aps['thread-id'] = message.ios.threadId;
             }
-        } else {
+        } else if (message.ios?.badge === undefined) {
             aps['content-available'] = 1;
+        }
+        if (message.ios?.badge !== undefined) {
+            aps.badge = message.ios.badge;
         }
         const custom: Record<string, unknown> = this.dataKey === undefined || Object.keys(message.data).length === 0
             ? message.data
@@ -162,14 +165,18 @@ export class ApnsPushSender implements PushSender {
 
     private buildHeaders(message: PushMessage, providerToken: ProviderToken): Record<string, string> {
         const alert: boolean = ApnsPushSender.hasAlert(message);
+        const visible: boolean = alert || message.ios?.badge !== undefined;
         const headers: Record<string, string> = {
             'authorization': `bearer ${providerToken.value}`,
             'apns-topic': this.topic,
-            'apns-push-type': alert ? 'alert' : 'background',
+            'apns-push-type': visible ? 'alert' : 'background',
             'apns-priority': alert ? '10' : '5',
         };
         if (message.ios?.collapseId) {
             headers['apns-collapse-id'] = message.ios.collapseId;
+        }
+        if (message.ios?.expiration !== undefined) {
+            headers['apns-expiration'] = String(message.ios.expiration);
         }
         return headers;
     }

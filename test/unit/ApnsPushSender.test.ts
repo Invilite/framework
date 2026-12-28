@@ -74,6 +74,21 @@ describe('ApnsPushSender request', () => {
         )).toBe(true);
     });
 
+    it('sends the badge together with the alert, zero included', async () => {
+        const harness: Harness = new Harness();
+        await harness.sender().send([target], {...message, ios: {badge: 0}});
+
+        expect(harness.payload()).toEqual({aps: {alert: {title: 'Hello', body: 'World'}, badge: 0}, kind: 'news'});
+    });
+
+    it('sends a badge without text as a visible push, because APNs refuses a badge in a background push', async () => {
+        const harness: Harness = new Harness();
+        await harness.sender().send([target], {title: '', body: '', data: {}, ios: {badge: 3, collapseId: 'badge', expiration: 0}});
+
+        expect(harness.payload()).toEqual({aps: {badge: 3}});
+        expect(harness.requests[0].headers).toMatchObject({'apns-push-type': 'alert', 'apns-priority': '5', 'apns-expiration': '0'});
+    });
+
     it('sends the alert with sound, thread and collapse id', async () => {
         const harness: Harness = new Harness();
         await harness.sender().send([target], {...message, ios: {sound: 'default', threadId: 'thread-1', collapseId: 'collapse-1'}});

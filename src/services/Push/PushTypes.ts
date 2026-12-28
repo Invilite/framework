@@ -10,7 +10,7 @@ export interface PushMessage {
     body: string;
     data: Record<string, string>;
     android?: {channelId?: string; tag?: string; collapseKey?: string};
-    ios?: {threadId?: string; collapseId?: string; sound?: string};
+    ios?: {threadId?: string; collapseId?: string; sound?: string; badge?: number; expiration?: number};
 }
 
 export type PushOutcome = 'delivered' | 'unregistered' | 'invalid' | 'failed';

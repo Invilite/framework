@@ -54,7 +54,7 @@ export interface PushMessage {
     body: string;
     data: Record<string, string>;
     android?: {channelId?: string; tag?: string; collapseKey?: string};
-    ios?: {threadId?: string; collapseId?: string; sound?: string};
+    ios?: {threadId?: string; collapseId?: string; sound?: string; badge?: number; expiration?: number};
 }
 
 export type PushOutcome = 'delivered' | 'unregistered' | 'invalid' | 'failed';
@@ -174,8 +174,11 @@ Options (`ApnsPushSenderOptions`):
 
 **Request.** `title` or `body` makes an `alert` push with priority 10; a message without both is a `background` push
 with priority 5. `ios.sound` (`default` for the system sound; without it the push is silent), `ios.threadId` (grouping)
-and `ios.collapseId` (a later push replaces the earlier one) are optional. APNs refuses a
-payload over 4096 bytes (`invalid`).
+and `ios.collapseId` (a later push replaces the earlier one) are optional. `ios.badge` sets the number on the app icon
+(0 removes it); a message without `title` and `body` that carries it is an `alert` push with priority 5 that only updates
+the number. `ios.expiration` is the time in Unix seconds until which APNs keeps the push for an offline device; `0`
+makes it try once and keep nothing, which suits a badge update: APNs stores a single push per app, so a stored update
+would push out an alert that still waits. APNs refuses a payload over 4096 bytes (`invalid`).
 
 **Connection.** One HTTP/2 connection is opened on the first push and kept. It is replaced after `GOAWAY`, an error, a
 `5xx` or a request timeout; requests already on it may finish. Requests over the stream limit of the server wait in the
