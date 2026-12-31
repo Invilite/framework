@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). During 0.x a new feature or a breaking change bumps the minor version, a fix bumps the patch.
 
+## [0.7.3] - 2026-12-31
+
+### Added
+
+- `utils/ContentCredentialsReader`: `ContentCredentialsReader.manifests(store)` parses a C2PA manifest store (JUMBF boxes and CBOR) into a compact manifest history with generator, actions and ingredients. The input is hostile: malformed data never throws, and depth, element count, manifest count and total size limits apply.
+- `ImageMetadata.readExif` `C2PA.manifests`: the manifest history as `{label, generator, actions, ingredients}` objects, oldest first with the active manifest last. `C2PA.digitalSourceTypes` and `C2PA.claimGenerator` keep their previous behavior.
+
 ## [0.7.2] - 2026-12-31
 
 ### Fixed

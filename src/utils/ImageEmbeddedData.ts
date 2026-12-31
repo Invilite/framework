@@ -1,4 +1,5 @@
 import {inflateSync} from "node:zlib";
+import {ContentCredentialManifest, ContentCredentialsReader} from "./ContentCredentialsReader";
 
 export interface EmbeddedText {
     key: string;
@@ -8,6 +9,7 @@ export interface EmbeddedText {
 export interface ContentCredentials {
     digitalSourceTypes: string[];
     claimGenerator: string | null;
+    manifests: ContentCredentialManifest[];
 }
 
 export interface EmbeddedImageContent {
@@ -311,6 +313,7 @@ export class ImageEmbeddedData {
         return {
             digitalSourceTypes: ImageEmbeddedData.findDigitalSourceTypes(manifest),
             claimGenerator: ImageEmbeddedData.findClaimGenerator(manifest),
+            manifests: ContentCredentialsReader.manifests(manifest),
         };
     }
 

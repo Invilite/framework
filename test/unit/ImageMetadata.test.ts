@@ -123,6 +123,74 @@ function cborText(text: string): Buffer {
     return Buffer.concat([header, bytes]);
 }
 
+type TestCborValue = string | number | boolean | null | TestCborValue[] | Map<string, TestCborValue>;
+
+function testCborHead(major: number, length: number): Buffer {
+    if (length < 24) {
+        return Buffer.from([(major << 5) | length]);
+    }
+    if (length < 0x100) {
+        return Buffer.from([(major << 5) | 24, length]);
+    }
+    if (length < 0x10000) {
+        const bytes: Buffer = Buffer.alloc(3);
+        bytes[0] = (major << 5) | 25;
+        bytes.writeUInt16BE(length, 1);
+        return bytes;
+    }
+    const bytes: Buffer = Buffer.alloc(5);
+    bytes[0] = (major << 5) | 26;
+    bytes.writeUInt32BE(length, 1);
+    return bytes;
+}
+
+function testCbor(value: TestCborValue): Buffer {
+    if (typeof value === 'string') {
+        const bytes: Buffer = Buffer.from(value, 'utf8');
+        return Buffer.concat([testCborHead(3, bytes.length), bytes]);
+    }
+    if (value === null) {
+        return Buffer.from([0xf6]);
+    }
+    if (typeof value === 'number') {
+        return testCborHead(0, value);
+    }
+    if (typeof value === 'boolean') {
+        return Buffer.from([value ? 0xf5 : 0xf4]);
+    }
+    if (Array.isArray(value)) {
+        return Buffer.concat([testCborHead(4, value.length), ...value.map((item: TestCborValue): Buffer => testCbor(item))]);
+    }
+    if (value instanceof Map) {
+        const parts: Buffer[] = [testCborHead(5, value.size)];
+        for (const [key, item] of value) {
+            parts.push(testCbor(key), testCbor(item));
+        }
+        return Buffer.concat(parts);
+    }
+    throw new Error('Unsupported test CBOR value');
+}
+
+function testBox(type: string, ...parts: Buffer[]): Buffer {
+    const content: Buffer = Buffer.concat(parts);
+    const header: Buffer = Buffer.alloc(8);
+    header.writeUInt32BE(content.length + 8, 0);
+    header.write(type, 4, 'latin1');
+    return Buffer.concat([header, content]);
+}
+
+function testJumd(label: string): Buffer {
+    return testBox('jumd', Buffer.alloc(16), Buffer.from([0x02]), Buffer.from(`${label}\0`, 'utf8'));
+}
+
+function testJumbf(label: string, ...children: Buffer[]): Buffer {
+    return testBox('jumb', testJumd(label), ...children);
+}
+
+function testCborBox(value: TestCborValue): Buffer {
+    return testBox('cbor', testCbor(value));
+}
+
 async function jpegWithUserComment(code: string, payload: Buffer): Promise<Buffer> {
     const placeholder: string = 'P'.repeat(payload.length);
     const buffer: Buffer = await blank().withExif({IFD2: {UserComment: placeholder}}).jpeg().toBuffer();
@@ -185,7 +253,7 @@ describe('ImageMetadata.readExif: dane osadzone', () => {
         const buffer: Buffer = Buffer.concat([base, header, manifest, Buffer.alloc(manifest.length % 2)]);
 
         await expect(ImageMetadata.readExif(buffer)).resolves.toEqual({
-            C2PA: {digitalSourceTypes: [SOURCE_TYPE], claimGenerator: null},
+            C2PA: {digitalSourceTypes: [SOURCE_TYPE], claimGenerator: null, manifests: []},
         });
     });
 
@@ -272,7 +340,45 @@ describe('ImageMetadata.readExif: dane osadzone', () => {
         );
 
         await expect(ImageMetadata.readExif(buffer)).resolves.toEqual({
-            C2PA: {digitalSourceTypes: [SOURCE_TYPE], claimGenerator: 'Example Generator 1.0'},
+            C2PA: {digitalSourceTypes: [SOURCE_TYPE], claimGenerator: 'Example Generator 1.0', manifests: []},
+        });
+    });
+
+    it('manifest pocięty między dwa segmenty APP11 oddaje czynności', async (): Promise<void> => {
+        const action: Map<string, TestCborValue> = new Map<string, TestCborValue>([
+            ['action', 'c2pa.created'],
+            ['softwareAgent', 'Example Generator'],
+        ]);
+        const assertion: Buffer = testJumbf(
+            'c2pa.actions',
+            testCborBox(new Map<string, TestCborValue>([['actions', [action]]])),
+        );
+        const manifest: Buffer = testJumbf(
+            'urn:uuid:manifest-split',
+            testJumbf('c2pa.assertions', assertion),
+            testJumbf('c2pa.claim', testCborBox(new Map<string, TestCborValue>([['claim_generator', 'Example Generator']]))),
+        );
+        const storeContent: Buffer = Buffer.concat([testJumd('c2pa'), manifest]);
+        const boxHeader: Buffer = Buffer.alloc(8);
+        boxHeader.writeUInt32BE(storeContent.length + 8, 0);
+        boxHeader.write('jumb', 4, 'latin1');
+        const split: number = Math.floor(storeContent.length / 2);
+        const segment: (sequence: number, part: Buffer) => Buffer = (sequence: number, part: Buffer): Buffer => {
+            const prefix: Buffer = Buffer.from([0x4a, 0x50, 0, 1, 0, 0, 0, sequence]);
+
+            return jpegSegment(0xeb, Buffer.concat([prefix, boxHeader, part]));
+        };
+        const buffer: Buffer = await jpegWith(
+            segment(1, storeContent.subarray(0, split)), segment(2, storeContent.subarray(split)),
+        );
+
+        await expect(ImageMetadata.readExif(buffer)).resolves.toMatchObject({
+            C2PA: {
+                manifests: [{
+                    label: 'urn:uuid:manifest-split',
+                    actions: [{action: 'c2pa.created', softwareAgent: 'Example Generator'}],
+                }],
+            },
         });
     });
 

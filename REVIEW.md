@@ -568,6 +568,10 @@ Register of non-obvious behaviors in this framework: things that caused (or coul
     *Tell:* code that treats `C2PA` as proof of origin, grants trust on its absence, or reads `.digitalSourceTypes` without checking the shape.
     *Check:* use it only as a hint and test that `digitalSourceTypes` is an array. `src/utils/ImageEmbeddedData.ts` (`summarizeCredentials`).
 
+15. **The C2PA reader drops nothing silently that would change the conclusion `SEC`.** `ContentCredentialsReader` reads files from strangers. Every object it creates costs one element of a shared budget, because empty chunks of an indefinite-length string or empty boxes would otherwise exhaust the memory of the process. An ingredient that cannot be read stays as an ingredient with `null` fields, and an unreadable last manifest gives `[]`: without that the caller concludes that the image had no source, or takes an older manifest for the active one.
+    *Tell:* a loop in the reader that pushes without `consumeElement`; a `catch` that swallows `ElementBudgetExceededError`; a `continue` that skips an ingredient or the last manifest.
+    *Check:* `test/unit/ContentCredentialsReader.test.ts`. `src/utils/ContentCredentialsReader.ts`.
+
 ---
 
 ## Build and packaging

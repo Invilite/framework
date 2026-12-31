@@ -40,6 +40,14 @@ describe('ImageEmbeddedData.read', () => {
         expect(summarize(SOURCE_TYPE, SOURCE_TYPE).contentCredentials?.digitalSourceTypes).toEqual([SOURCE_TYPE]);
     });
 
+    it('podsumowanie bez magazynu JUMBF ma puste manifests', (): void => {
+        expect(summarize(SOURCE_TYPE).contentCredentials).toEqual({
+            digitalSourceTypes: [SOURCE_TYPE],
+            claimGenerator: null,
+            manifests: [],
+        });
+    });
+
     it('claim_generator_info przed claim_generator nie jest brany za claim_generator', (): void => {
         const content: EmbeddedImageContent = summarize(
             'claim_generator_info', 'name', 'From Info', 'claim_generator', 'Direct Value',
