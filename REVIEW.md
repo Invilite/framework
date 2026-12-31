@@ -380,6 +380,10 @@ Register of non-obvious behaviors in this framework: things that caused (or coul
    *Tell:* a new path that builds a filer URL or an upload filename without the shared validation/sanitizer; a lowercase-only key regex (would reject existing keys).
    *Check:* invalid keys are rejected before any request and the sanitized filename contains no quotes or CR/LF; `test/unit/SeaweedStorage.test.ts`, `test/unit/SeaweedService.test.ts`. `src/infrastructure/Storage/SeaweedStorage.ts` (`assertValidKey`), `src/services/SeaweedService.ts` (`sanitizeFilename`).
 
+6. **`stream.pipeline` does not take over the source when the destination is already destroyed.** It throws `ERR_STREAM_UNABLE_TO_PIPE` synchronously, before it attaches any listener, and leaves the source open. A source from `Readable.fromWeb` (every `S3Storage` read) then has no `error` listener: when the storage closes the idle connection minutes later, the process ends with an uncaught exception that an `unhandledRejection` handler does not see; larger objects leave a hanging socket instead. On Node 24 only objects of about 64-80 KB end the process and smaller ones arrive whole, so a reproduction with a small file shows nothing. The same happens when anything throws between opening the stream and `pipeline`.
+   *Tell:* a stream opened with `await` and passed to `pipeline` without a `response.destroyed` check and a `catch` that destroys it; code that can throw (`setHeader`) between the two.
+   *Check:* `stream.destroy()` on every path that does not reach a running `pipeline`; `test/unit/StoredFileResponse.test.ts`. `src/utils/StoredFileResponse.ts` (`send`).
+
 ---
 
 ## E-mail and push

@@ -22,26 +22,37 @@ export class StoredFileResponse {
         response: express.Response,
         options: StoredFileResponseOptions,
     ): Promise<void> {
-        response.setHeader('Content-Type', options.contentType);
-        response.setHeader('Content-Length', String(options.size));
-        response.setHeader('Cache-Control', options.cacheControl);
-        response.setHeader('X-Content-Type-Options', 'nosniff');
-        response.setHeader('Content-Disposition', options.contentDisposition ?? 'inline');
-        for (const [name, value] of Object.entries(options.headers ?? {})) {
-            response.setHeader(name, value);
+        if (response.destroyed) {
+            request.selfResponding = true;
+            options.stream.destroy();
+            return;
         }
 
-        response.status(200);
-        request.selfResponding = true;
+        try {
+            response.setHeader('Content-Type', options.contentType);
+            response.setHeader('Content-Length', String(options.size));
+            response.setHeader('Cache-Control', options.cacheControl);
+            response.setHeader('X-Content-Type-Options', 'nosniff');
+            response.setHeader('Content-Disposition', options.contentDisposition ?? 'inline');
+            for (const [name, value] of Object.entries(options.headers ?? {})) {
+                response.setHeader(name, value);
+            }
 
-        await new Promise<void>((resolve): void => {
-            pipeline(options.stream, response, (error?: NodeJS.ErrnoException | null): void => {
-                if (error && error.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
-                    request.logger?.error('Stored file stream failed:', error);
-                }
-                resolve();
+            response.status(200);
+            request.selfResponding = true;
+
+            await new Promise<void>((resolve): void => {
+                pipeline(options.stream, response, (error?: NodeJS.ErrnoException | null): void => {
+                    if (error && error.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
+                        request.logger?.error('Stored file stream failed:', error);
+                    }
+                    resolve();
+                });
             });
-        });
+        } catch (error: unknown) {
+            options.stream.destroy();
+            throw error;
+        }
     }
 }
 
