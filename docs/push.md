@@ -43,6 +43,9 @@ const sender: FcmPushSender = new FcmPushSender({account, maxAttempts: 3, concur
 
 ```ts
 export type PushPlatform = 'android' | 'ios';
+export type AndroidPushPriority = 'high' | 'normal';
+export type IosPushPriority = 10 | 5 | 1;
+export type IosInterruptionLevel = 'passive' | 'active' | 'time-sensitive' | 'critical';
 
 export interface PushTarget {
     token: string;
@@ -53,8 +56,16 @@ export interface PushMessage {
     title: string;
     body: string;
     data: Record<string, string>;
-    android?: {channelId?: string; tag?: string; collapseKey?: string};
-    ios?: {threadId?: string; collapseId?: string; sound?: string; badge?: number; expiration?: number};
+    android?: {channelId?: string; tag?: string; collapseKey?: string; priority?: AndroidPushPriority};
+    ios?: {
+        threadId?: string;
+        collapseId?: string;
+        sound?: string;
+        badge?: number;
+        expiration?: number;
+        priority?: IosPushPriority;
+        interruptionLevel?: IosInterruptionLevel;
+    };
 }
 
 export type PushOutcome = 'delivered' | 'unregistered' | 'invalid' | 'failed';
@@ -93,9 +104,12 @@ reused until 5 minutes before its `expires_in`; parallel sends share one pending
 
 **Requests.** One `POST` to `https://fcm.googleapis.com/v1/projects/<project_id>/messages:send` per target, at most
 `concurrency` at a time. The body carries the token, `notification` (when `title` or `body` is not empty), `data` (when
-not empty) and `android` with `collapse_key` and `notification.channel_id`/`tag` (only the parts that are set). Targets
-with `platform: 'ios'` are sent the same way: FCM delivers to iOS when the client registered through Firebase. Raw
-APNs tokens go through `ApnsPushSender` (section 6); `PlatformPushSender` keeps them away from FCM.
+not empty) and `android` with `collapse_key`, `priority` and `notification.channel_id`/`tag` (only the parts that are
+set). `android.priority` is set from `android.priority` as `HIGH` for `high` and `NORMAL` for `normal`. Without the
+field it is left out and the FCM default applies; in practice such messages were delivered with normal priority, which
+a dozing device holds back until it wakes. Targets with `platform: 'ios'` are sent the same way: FCM delivers to iOS
+when the client registered through Firebase. Raw APNs tokens go through `ApnsPushSender` (section 6);
+`PlatformPushSender` keeps them away from FCM.
 
 ## 4. Results
 
@@ -173,12 +187,15 @@ Options (`ApnsPushSenderOptions`):
 | `logger` | none | an `AbstractLogger`; without it the sender is silent |
 
 **Request.** `title` or `body` makes an `alert` push with priority 10; a message without both is a `background` push
-with priority 5. `ios.sound` (`default` for the system sound; without it the push is silent), `ios.threadId` (grouping)
-and `ios.collapseId` (a later push replaces the earlier one) are optional. `ios.badge` sets the number on the app icon
-(0 removes it); a message without `title` and `body` that carries it is an `alert` push with priority 5 that only updates
-the number. `ios.expiration` is the time in Unix seconds until which APNs keeps the push for an offline device; `0`
-makes it try once and keep nothing, which suits a badge update: APNs stores a single push per app, so a stored update
-would push out an alert that still waits. APNs refuses a payload over 4096 bytes (`invalid`).
+with priority 5. `ios.priority` sets `apns-priority` for an alert push; without it an alert uses 10. A background push
+and a badge-only push always use 5, because APNs rejects priority 10 for background pushes. `ios.interruptionLevel`
+(`passive`, `active`, `time-sensitive` or `critical`) is sent as `aps.interruption-level` for an alert push and is not
+added without an alert. `ios.sound` (`default` for the system sound; without it the push is silent), `ios.threadId`
+(grouping) and `ios.collapseId` (a later push replaces the earlier one) are optional. `ios.badge` sets the number on
+the app icon (0 removes it); a message without `title` and `body` that carries it is an `alert` push with priority 5
+that only updates the number. `ios.expiration` is the time in Unix seconds until which APNs keeps the push for an
+offline device; `0` makes it try once and keep nothing, which suits a badge update: APNs stores a single push per app,
+so a stored update would push out an alert that still waits. APNs refuses a payload over 4096 bytes (`invalid`).
 
 **Connection.** One HTTP/2 connection is opened on the first push and kept. It is replaced after `GOAWAY`, an error, a
 `5xx` or a request timeout; requests already on it may finish. Requests over the stream limit of the server wait in the

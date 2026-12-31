@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). During 0.x a new feature or a breaking change bumps the minor version, a fix bumps the patch.
 
+## [0.7.4] - 2026-12-31
+
+### Added
+
+- `PushMessage.android.priority` (`'high' | 'normal'`, type `AndroidPushPriority`): `FcmPushSender` sends it as `android.priority` with the REST enum value `HIGH` or `NORMAL`. Without it the field is left out and the FCM default applies.
+- `PushMessage.ios.priority` (`10 | 5 | 1`, type `IosPushPriority`) and `PushMessage.ios.interruptionLevel` (`'passive' | 'active' | 'time-sensitive' | 'critical'`, type `IosInterruptionLevel`): `ApnsPushSender` sends them as `apns-priority` and `aps.interruption-level` for an alert push. Without `ios.priority` an alert keeps priority 10; a background or badge-only push always stays at priority 5 and carries no interruption level.
+
 ## [0.7.3] - 2026-12-31
 
 ### Added

@@ -258,6 +258,16 @@ describe('FcmPushSender request', () => {
         expect(Object.keys(body.message)).not.toContain('android');
     });
 
+    it('sends the chosen android priority in upper case and keeps an android object holding only priority', async () => {
+        const harness: Harness = new Harness();
+        await harness.sender().send([target], {...message, android: {priority: 'high'}});
+        await harness.sender().send([target], {...message, android: {priority: 'normal'}});
+        const high: {message: {android: Record<string, unknown>}} = JSON.parse(harness.sendCalls()[0].body);
+        const normal: {message: {android: Record<string, unknown>}} = JSON.parse(harness.sendCalls()[1].body);
+        expect(high.message.android).toEqual({priority: 'HIGH'});
+        expect(normal.message.android).toEqual({priority: 'NORMAL'});
+    });
+
     it('leaves out an empty tag and empty android parts', async () => {
         const harness: Harness = new Harness();
         await harness.sender().send([target], {...message, android: {channelId: 'updates', tag: ''}});

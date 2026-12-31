@@ -140,6 +140,9 @@ export class FcmPushSender implements PushSender {
         if (message.android?.collapseKey) {
             android.collapse_key = message.android.collapseKey;
         }
+        if (message.android?.priority) {
+            android.priority = message.android.priority === 'high' ? 'HIGH' : 'NORMAL';
+        }
         const androidNotification: Record<string, string> = {};
         if (message.android?.channelId) {
             androidNotification.channel_id = message.android.channelId;

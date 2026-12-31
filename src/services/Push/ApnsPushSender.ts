@@ -151,6 +151,9 @@ export class ApnsPushSender implements PushSender {
             if (message.ios?.threadId) {
                 aps['thread-id'] = message.ios.threadId;
             }
+            if (message.ios?.interruptionLevel) {
+                aps['interruption-level'] = message.ios.interruptionLevel;
+            }
         } else if (message.ios?.badge === undefined) {
             aps['content-available'] = 1;
         }
@@ -170,7 +173,7 @@ export class ApnsPushSender implements PushSender {
             'authorization': `bearer ${providerToken.value}`,
             'apns-topic': this.topic,
             'apns-push-type': visible ? 'alert' : 'background',
-            'apns-priority': alert ? '10' : '5',
+            'apns-priority': alert ? String(message.ios?.priority ?? 10) : '5',
         };
         if (message.ios?.collapseId) {
             headers['apns-collapse-id'] = message.ios.collapseId;

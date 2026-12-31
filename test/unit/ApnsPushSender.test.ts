@@ -106,6 +106,38 @@ describe('ApnsPushSender request', () => {
         });
     });
 
+    it('sends the chosen alert priority and interruption level', async () => {
+        const harness: Harness = new Harness();
+        await harness.sender().send([target], {...message, ios: {priority: 5, interruptionLevel: 'time-sensitive'}});
+
+        expect(harness.requests[0].headers).toMatchObject({'apns-priority': '5'});
+        expect(harness.payload()).toEqual({
+            aps: {alert: {title: 'Hello', body: 'World'}, 'interruption-level': 'time-sensitive'},
+            kind: 'news',
+        });
+    });
+
+    it('keeps background and badge-only pushes at priority 5 without an interruption level even when the message asks for 10 and active', async () => {
+        const harness: Harness = new Harness();
+        await harness.sender().send([target], {
+            title: '',
+            body: '',
+            data: {kind: 'sync'},
+            ios: {priority: 10, interruptionLevel: 'active'},
+        });
+        await harness.sender().send([target], {
+            title: '',
+            body: '',
+            data: {},
+            ios: {badge: 3, priority: 10, interruptionLevel: 'active'},
+        });
+
+        expect(harness.requests[0].headers).toMatchObject({'apns-push-type': 'background', 'apns-priority': '5'});
+        expect(harness.payload(0)).toEqual({aps: {'content-available': 1}, kind: 'sync'});
+        expect(harness.requests[1].headers).toMatchObject({'apns-push-type': 'alert', 'apns-priority': '5'});
+        expect(harness.payload(1)).toEqual({aps: {badge: 3}});
+    });
+
     it('puts data under dataKey for clients that read only that key', async () => {
         const harness: Harness = new Harness();
         await harness.sender({dataKey: 'body'}).send([target], message);
